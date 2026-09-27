@@ -32,7 +32,7 @@ use schemars::JsonSchema;
 #[doc= include_str!("doc_examples/difference.json")]
 /// ```
 
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct DifferenceParameter {
     pub meta: NamedMeta,

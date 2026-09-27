@@ -22,7 +22,7 @@ use schemars::JsonSchema;
 /// available. Prior to the first `min_values` being reached, the parameter will return the
 /// `initial_value`.
 #[skip_serializing_none]
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct RollingParameter {
     pub meta: NamedMeta,
@@ -93,7 +93,7 @@ impl RollingParameter {
 /// are available. Prior to the first `min_values` being reached, the parameter will return the
 /// `initial_value`.
 #[skip_serializing_none]
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct RollingIndexParameter {
     pub meta: NamedMeta,
