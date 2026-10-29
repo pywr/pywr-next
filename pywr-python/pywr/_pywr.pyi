@@ -319,7 +319,9 @@ class ModelProblem:
         """Evaluate the problem with each set of variable values in parallel.
 
         The number of threads used can be controlled with the `RAYON_NUM_THREADS`
-        environment variable.
+        environment variable. With the OpenCL solvers (`"clipm-f32"` and `"clipm-f64"`),
+        the sets of values are evaluated one at a time, because these solvers already
+        solve all of a model's scenarios in parallel on the device.
 
         Args:
             values_f64: A set of float variable values for each evaluation.
@@ -397,7 +399,9 @@ class MultiNetworkModelProblem:
         """Evaluate the problem with each set of variable values in parallel.
 
         The number of threads used can be controlled with the `RAYON_NUM_THREADS`
-        environment variable.
+        environment variable. With the OpenCL solvers (`"clipm-f32"` and `"clipm-f64"`),
+        the sets of values are evaluated one at a time, because these solvers already
+        solve all of a model's scenarios in parallel on the device.
 
         Args:
             values_f64: A set of float variable values for each evaluation.

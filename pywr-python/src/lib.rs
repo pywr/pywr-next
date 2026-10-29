@@ -502,6 +502,15 @@ trait EvaluateProblem: Sync {
         values_u64: &[u64],
     ) -> Result<Evaluation, PyErr>;
 
+    /// Evaluate the problem with a multi-scenario solver, converting any error to a Python exception.
+    #[cfg(any(feature = "ipm-simd", feature = "ipm-ocl"))]
+    fn evaluate_multi_scenario_py<C: MultiStateSolverConfig>(
+        &self,
+        solver_config: &C,
+        values_f64: &[f64],
+        values_u64: &[u64],
+    ) -> Result<Evaluation, PyErr>;
+
     /// The constraints of the problem, in order.
     fn constraints_py(&self) -> Vec<&Constraint>;
 }
@@ -515,6 +524,18 @@ impl EvaluateProblem for ModelProblem {
     ) -> Result<Evaluation, PyErr> {
         Ok(self
             .evaluate(solver_config, values_f64, values_u64)
+            .map_err(PyModelProblemEvaluateError::from)?)
+    }
+
+    #[cfg(any(feature = "ipm-simd", feature = "ipm-ocl"))]
+    fn evaluate_multi_scenario_py<C: MultiStateSolverConfig>(
+        &self,
+        solver_config: &C,
+        values_f64: &[f64],
+        values_u64: &[u64],
+    ) -> Result<Evaluation, PyErr> {
+        Ok(self
+            .evaluate_multi_scenario(solver_config, values_f64, values_u64)
             .map_err(PyModelProblemEvaluateError::from)?)
     }
 
@@ -532,6 +553,18 @@ impl EvaluateProblem for MultiNetworkModelProblem {
     ) -> Result<Evaluation, PyErr> {
         Ok(self
             .evaluate(solver_config, values_f64, values_u64)
+            .map_err(PyMultiNetworkModelProblemEvaluateError::from)?)
+    }
+
+    #[cfg(any(feature = "ipm-simd", feature = "ipm-ocl"))]
+    fn evaluate_multi_scenario_py<C: MultiStateSolverConfig>(
+        &self,
+        solver_config: &C,
+        values_f64: &[f64],
+        values_u64: &[u64],
+    ) -> Result<Evaluation, PyErr> {
+        Ok(self
+            .evaluate_multi_scenario(solver_config, values_f64, values_u64)
             .map_err(PyMultiNetworkModelProblemEvaluateError::from)?)
     }
 
@@ -580,9 +613,63 @@ where
         .collect())
 }
 
+/// How the sets of variable values in a batch are evaluated with a multi-scenario solver.
+#[cfg(any(feature = "ipm-simd", feature = "ipm-ocl"))]
+#[derive(Clone, Copy)]
+enum MultiScenarioBatchMode {
+    /// Evaluate the sets of values in parallel.
+    #[cfg(feature = "ipm-simd")]
+    Parallel,
+    /// Evaluate the sets of values one at a time.
+    ///
+    /// This is used for the OpenCL solvers, which already solve all of a model's scenarios
+    /// in parallel on the device, and create their own OpenCL context and programs for each
+    /// evaluation. Evaluating several at once would compete for the same device's memory and
+    /// compute without increasing throughput.
+    #[cfg(feature = "ipm-ocl")]
+    Sequential,
+}
+
+/// Evaluate each set of variable values with the given multi-scenario solver, unlocking the GIL.
+#[cfg(any(feature = "ipm-simd", feature = "ipm-ocl"))]
+fn evaluate_batch_multi_scenario_with<P, C>(
+    problem: &P,
+    py: Python<'_>,
+    solver_config: &C,
+    values: &[(Vec<f64>, Vec<u64>)],
+    mode: MultiScenarioBatchMode,
+) -> PyResult<Vec<PyEvaluation>>
+where
+    P: EvaluateProblem,
+    C: MultiStateSolverConfig + Sync,
+{
+    let evaluate = |(values_f64, values_u64): &(Vec<f64>, Vec<u64>)| {
+        problem.evaluate_multi_scenario_py(solver_config, values_f64, values_u64)
+    };
+
+    let evaluations = py.detach(|| match mode {
+        #[cfg(feature = "ipm-simd")]
+        MultiScenarioBatchMode::Parallel => values.par_iter().map(evaluate).collect::<Result<Vec<_>, _>>(),
+        #[cfg(feature = "ipm-ocl")]
+        MultiScenarioBatchMode::Sequential => values.iter().map(evaluate).collect::<Result<Vec<_>, _>>(),
+    })?;
+
+    let constraints = problem.constraints_py();
+    Ok(evaluations
+        .into_iter()
+        .map(|e| to_py_evaluation(&constraints, e))
+        .collect())
+}
+
 /// Evaluate each set of variable values in parallel with the named solver.
 #[cfg_attr(
-    not(any(feature = "clp", feature = "cbc", feature = "highs")),
+    not(any(
+        feature = "clp",
+        feature = "cbc",
+        feature = "highs",
+        feature = "ipm-simd",
+        feature = "ipm-ocl"
+    )),
     allow(unused_variables)
 )]
 fn evaluate_batch_py<P: EvaluateProblem>(
@@ -608,6 +695,27 @@ fn evaluate_batch_py<P: EvaluateProblem>(
             let solver_config = solver_settings::build_highs_settings_py(solver_kwargs)?;
             evaluate_batch_with(problem, py, &solver_config, values)
         }
+        #[cfg(feature = "ipm-simd")]
+        "ipm-simd" => {
+            let solver_config = solver_settings::build_ipm_simd_settings_py(solver_kwargs)?;
+            evaluate_batch_multi_scenario_with(problem, py, &solver_config, values, MultiScenarioBatchMode::Parallel)
+        }
+        #[cfg(feature = "ipm-ocl")]
+        "clipm-f32" => evaluate_batch_multi_scenario_with(
+            problem,
+            py,
+            &ClIpmF32Settings::default(),
+            values,
+            MultiScenarioBatchMode::Sequential,
+        ),
+        #[cfg(feature = "ipm-ocl")]
+        "clipm-f64" => evaluate_batch_multi_scenario_with(
+            problem,
+            py,
+            &ClIpmF64Settings::default(),
+            values,
+            MultiScenarioBatchMode::Sequential,
+        ),
         _ => Err(PyRuntimeError::new_err(format!(
             "Unknown or unsupported solver for problems: {solver_name}",
         ))),
@@ -734,6 +842,8 @@ impl PyModelProblem {
     /// Evaluate the problem with each set of variable values in parallel.
     ///
     /// The number of threads used can be controlled with the `RAYON_NUM_THREADS` environment variable.
+    /// With the OpenCL solvers (`"clipm-f32"` and `"clipm-f64"`), the sets of values are evaluated
+    /// one at a time, because these solvers already solve all of a model's scenarios in parallel.
     #[pyo3(signature = (values_f64, values_u64=None, solver_name="clp", solver_kwargs=None))]
     fn evaluate_batch(
         &self,
@@ -858,6 +968,8 @@ impl PyMultiNetworkModelProblem {
     /// Evaluate the problem with each set of variable values in parallel.
     ///
     /// The number of threads used can be controlled with the `RAYON_NUM_THREADS` environment variable.
+    /// With the OpenCL solvers (`"clipm-f32"` and `"clipm-f64"`), the sets of values are evaluated
+    /// one at a time, because these solvers already solve all of a model's scenarios in parallel.
     #[pyo3(signature = (values_f64, values_u64=None, solver_name="clp", solver_kwargs=None))]
     fn evaluate_batch(
         &self,
