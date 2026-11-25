@@ -1820,6 +1820,8 @@ pub enum DependentAttribute {
     AggregatedNodeMaxFlow(AggregatedNodeIndex),
     AggregatedStorageNodeMinVolume(AggregatedStorageNodeIndex),
     AggregatedStorageNodeMaxVolume(AggregatedStorageNodeIndex),
+    VirtualStorageMinVolume(VirtualStorageIndex),
+    VirtualStorageMaxVolume(VirtualStorageIndex),
     VirtualStorageCost(VirtualStorageIndex),
 }
 
@@ -1836,6 +1838,8 @@ impl DependentAttribute {
             Self::AggregatedNodeMaxFlow(_) => ("MaxFlow", "aggregated node"),
             Self::AggregatedStorageNodeMinVolume(_) => ("MinVolume", "aggregated storage node"),
             Self::AggregatedStorageNodeMaxVolume(_) => ("MaxVolume", "aggregated storage node"),
+            Self::VirtualStorageMinVolume(_) => ("MinVolume", "virtual storage node"),
+            Self::VirtualStorageMaxVolume(_) => ("MaxVolume", "virtual storage node"),
             Self::VirtualStorageCost(_) => ("Cost", "virtual storage node"),
         };
         format!("{attribute} of {kind} `{node}`")
@@ -2316,7 +2320,9 @@ impl NetworkBuilder {
                 | DependentAttribute::AggregatedStorageNodeMaxVolume(i) => {
                     self.aggregated_storage_nodes.get(i.0).map(|n| n.name())
                 }
-                DependentAttribute::VirtualStorageCost(i) => self.virtual_storage_nodes.get(i.0).map(|n| n.name()),
+                DependentAttribute::VirtualStorageMinVolume(i)
+                | DependentAttribute::VirtualStorageMaxVolume(i)
+                | DependentAttribute::VirtualStorageCost(i) => self.virtual_storage_nodes.get(i.0).map(|n| n.name()),
             };
             match node {
                 Some(node) => attribute.describe(node),
