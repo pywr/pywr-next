@@ -2217,4 +2217,42 @@ mod core_tests {
 
         model.run(&ClpSolverSettings::default()).unwrap();
     }
+
+    /// A transfer of a node's cost from a network later in the order reads that network's state
+    /// before it has calculated a time-step, so it reads the cost at the first time-step.
+    #[test]
+    fn test_multi2_model_transfers_cost_from_a_later_network() {
+        let mut model_fn = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        model_fn.push("tests/multi2/model.json");
+
+        let mut data: serde_json::Value = serde_json::from_str(&read_to_string(&model_fn).unwrap()).unwrap();
+        data["networks"][0]["transfers"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "from_network": "network2",
+                "metric": {"type": "Node", "name": "demand2", "attribute": "Cost"},
+                "name": "demand2-cost"
+            }));
+        let schema: MultiNetworkModelSchema = serde_json::from_value(data).unwrap();
+        let mut builder = schema
+            .create_model_builder(&FileSystem, model_fn.parent(), None)
+            .unwrap();
+
+        let network_1 = builder
+            .entry_builder("network1")
+            .expect("network 1 not found")
+            .network_builder();
+        let expected_values: Array2<f64> = Array1::from_elem(365, -10.0).insert_axis(Axis(1));
+        let rec = AssertionF64RecorderBuilder::new(
+            "assert-demand2-cost",
+            UnresolvedMetricF64::InterNetworkTransfer("demand2-cost".to_string()),
+            expected_values,
+        );
+        network_1.recorder(Box::new(rec));
+
+        let model = builder.build().unwrap();
+
+        model.run(&ClpSolverSettings::default()).unwrap();
+    }
 }

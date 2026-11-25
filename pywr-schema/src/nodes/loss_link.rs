@@ -106,6 +106,8 @@ node_attribute_subset_enum! {
         MaxFlow,
         /// The value of the `min_net_flow` metric. Defaults to 0 if `min_net_flow` is not defined.
         MinFlow,
+        /// The cost per unit of net flow, including the costs of any virtual storage nodes.
+        Cost,
     }
 }
 
@@ -327,6 +329,7 @@ impl LossLinkNode {
                 UnresolvedMetricF64::NodeMaxFlow(self.net_sub_name())
             }
             LossLinkNodeAttribute::MinFlow => UnresolvedMetricF64::NodeMinFlow(self.net_sub_name()),
+            LossLinkNodeAttribute::Cost => UnresolvedMetricF64::NodeCost(self.net_sub_name()),
         };
 
         Ok(metric)

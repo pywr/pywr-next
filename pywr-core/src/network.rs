@@ -590,6 +590,12 @@ impl Network {
                 .with_inter_network_transfers(num_inter_network_transfers);
 
             let mut state = state_builder.build();
+            // A metric can read this state before the network calculates its first time-step,
+            // such as a transfer to an earlier network in a multi-network model. It reads the
+            // initial values, at the first time-step.
+            if let Some(first) = timesteps.first() {
+                state.set_timestep(*first);
+            }
 
             let mut internal_states = ParameterStates::from_collection(&self.parameters, timesteps, scenario_index)?;
 
@@ -986,6 +992,7 @@ impl Network {
         timings: Option<&mut ComponentTimings>,
     ) -> Result<(), NetworkStepError> {
         state.set_calculation_phase(CalculationPhase::Before);
+        state.set_timestep(*timestep);
         // TODO reset parameter state to zero
 
         // First we update the simple parameters
@@ -1799,16 +1806,21 @@ impl ResolutionMaps {
 const BEFORE_SOLVE_SUB_NAME: &str = "before-solve";
 
 /// An attribute of a node that can be calculated from the 'before' values of parameters.
+///
+/// A virtual storage node's cost is a dependent attribute even where it can't be read, since a
+/// node's cost can be calculated from it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DependentAttribute {
     NodeMinFlow(NodeIndex),
     NodeMaxFlow(NodeIndex),
     NodeMinVolume(NodeIndex),
     NodeMaxVolume(NodeIndex),
+    NodeCost(NodeIndex),
     AggregatedNodeMinFlow(AggregatedNodeIndex),
     AggregatedNodeMaxFlow(AggregatedNodeIndex),
     AggregatedStorageNodeMinVolume(AggregatedStorageNodeIndex),
     AggregatedStorageNodeMaxVolume(AggregatedStorageNodeIndex),
+    VirtualStorageCost(VirtualStorageIndex),
 }
 
 impl DependentAttribute {
@@ -1819,10 +1831,12 @@ impl DependentAttribute {
             Self::NodeMaxFlow(_) => ("MaxFlow", "node"),
             Self::NodeMinVolume(_) => ("MinVolume", "node"),
             Self::NodeMaxVolume(_) => ("MaxVolume", "node"),
+            Self::NodeCost(_) => ("Cost", "node"),
             Self::AggregatedNodeMinFlow(_) => ("MinFlow", "aggregated node"),
             Self::AggregatedNodeMaxFlow(_) => ("MaxFlow", "aggregated node"),
             Self::AggregatedStorageNodeMinVolume(_) => ("MinVolume", "aggregated storage node"),
             Self::AggregatedStorageNodeMaxVolume(_) => ("MaxVolume", "aggregated storage node"),
+            Self::VirtualStorageCost(_) => ("Cost", "virtual storage node"),
         };
         format!("{attribute} of {kind} `{node}`")
     }
@@ -1839,44 +1853,47 @@ pub enum AttributeDependency {
 
 /// Find every parameter each attribute is calculated from, directly or through other attributes.
 ///
-/// An attribute calculated from itself, through other attributes, can't be evaluated; that
-/// cycle is not followed.
+/// An attribute calculated from itself, through other attributes, can't be evaluated, so this
+/// returns that cycle as the error, starting and ending with the same attribute.
 fn flatten_attribute_dependencies(
     direct: &HashMap<DependentAttribute, Vec<AttributeDependency>>,
-) -> HashMap<DependentAttribute, Vec<ParameterName>> {
+) -> Result<HashMap<DependentAttribute, Vec<ParameterName>>, Vec<DependentAttribute>> {
     fn visit(
         attribute: DependentAttribute,
         direct: &HashMap<DependentAttribute, Vec<AttributeDependency>>,
-        visiting: &mut HashSet<DependentAttribute>,
+        path: &mut Vec<DependentAttribute>,
         flattened: &mut HashMap<DependentAttribute, Vec<ParameterName>>,
-    ) -> Vec<ParameterName> {
+    ) -> Result<Vec<ParameterName>, Vec<DependentAttribute>> {
         if let Some(parameters) = flattened.get(&attribute) {
-            return parameters.clone();
+            return Ok(parameters.clone());
         }
-        if !visiting.insert(attribute) {
-            return Vec::new();
+        if let Some(start) = path.iter().position(|a| *a == attribute) {
+            let mut cycle = path[start..].to_vec();
+            cycle.push(attribute);
+            return Err(cycle);
         }
+        path.push(attribute);
         let mut parameters = Vec::new();
         for dependency in direct.get(&attribute).into_iter().flatten() {
             match dependency {
                 AttributeDependency::Parameter(name) => parameters.push(name.clone()),
                 AttributeDependency::Attribute(other) => {
-                    parameters.extend(visit(*other, direct, visiting, flattened));
+                    parameters.extend(visit(*other, direct, path, flattened)?);
                 }
             }
         }
         let mut seen = HashSet::new();
         parameters.retain(|name| seen.insert(name.clone()));
-        visiting.remove(&attribute);
+        path.pop();
         flattened.insert(attribute, parameters.clone());
-        parameters
+        Ok(parameters)
     }
 
     let mut flattened = HashMap::new();
     for attribute in direct.keys() {
-        visit(*attribute, direct, &mut HashSet::new(), &mut flattened);
+        visit(*attribute, direct, &mut Vec::new(), &mut flattened)?;
     }
-    flattened
+    Ok(flattened)
 }
 
 type NodeEdgeMap = HashMap<NodeIndex, Vec<EdgeIndex>>;
@@ -1884,6 +1901,8 @@ type NodeEdgeMap = HashMap<NodeIndex, Vec<EdgeIndex>>;
 /// Errors returned by [`NetworkBuilder`]
 #[derive(Debug, Error)]
 pub enum NetworkBuildError {
+    #[error("A node attribute is calculated from itself, so it can't be evaluated: {cycle}.")]
+    CircularAttributeReference { cycle: String },
     #[error("Duplicate node names found: {name}")]
     DuplicateNodeName { name: UnresolvedNode },
     #[error("Duplicate parameter names found: {name}")]
@@ -2210,12 +2229,15 @@ impl NetworkBuilder {
             metric_sets,
             attribute_parameters: Default::default(),
         };
-        maps.attribute_parameters = self.attribute_parameters(&maps);
+        maps.attribute_parameters = self.attribute_parameters(&maps)?;
         Ok(maps)
     }
 
     /// Find the parameters each node attribute is calculated from.
-    fn attribute_parameters(&self, maps: &ResolutionMaps) -> HashMap<DependentAttribute, Vec<ParameterName>> {
+    fn attribute_parameters(
+        &self,
+        maps: &ResolutionMaps,
+    ) -> Result<HashMap<DependentAttribute, Vec<ParameterName>>, NetworkBuildError> {
         let mut direct: HashMap<DependentAttribute, Vec<AttributeDependency>> = HashMap::new();
         let mut add = |attribute: DependentAttribute, dependency: Option<AttributeDependency>| {
             direct.entry(attribute).or_default().extend(dependency);
@@ -2248,7 +2270,69 @@ impl NetworkBuilder {
                 );
             }
         }
-        flatten_attribute_dependencies(&direct)
+        for (i, node) in self.virtual_storage_nodes.iter().enumerate() {
+            for (attribute, metric) in node.attribute_metrics(VirtualStorageIndex(i)) {
+                add(attribute, metric.attribute_dependency(maps));
+            }
+        }
+        // A node with a cost aggregation includes in its cost the cost of each virtual storage
+        // node it belongs to with a non-zero factor.
+        for (node, vs_nodes) in &maps.virtual_storage_associated_nodes {
+            if !self
+                .nodes
+                .get(**node)
+                .is_some_and(|n| n.applies_virtual_storage_costs())
+            {
+                continue;
+            }
+            for (vs, _) in vs_nodes.iter().filter(|(_, factor)| *factor != 0.0) {
+                add(
+                    DependentAttribute::NodeCost(*node),
+                    Some(AttributeDependency::Attribute(DependentAttribute::VirtualStorageCost(
+                        *vs,
+                    ))),
+                );
+            }
+        }
+        flatten_attribute_dependencies(&direct).map_err(|cycle| NetworkBuildError::CircularAttributeReference {
+            cycle: self.describe_attribute_cycle(&cycle),
+        })
+    }
+
+    /// Describe a cycle of attributes, such as "the Cost of node `a` is calculated from the Cost
+    /// of virtual storage node `b`, which is calculated from the Cost of node `a`".
+    fn describe_attribute_cycle(&self, cycle: &[DependentAttribute]) -> String {
+        let describe = |attribute: &DependentAttribute| {
+            let node = match attribute {
+                DependentAttribute::NodeMinFlow(i)
+                | DependentAttribute::NodeMaxFlow(i)
+                | DependentAttribute::NodeMinVolume(i)
+                | DependentAttribute::NodeMaxVolume(i)
+                | DependentAttribute::NodeCost(i) => self.nodes.get(i.0).map(|n| n.name()),
+                DependentAttribute::AggregatedNodeMinFlow(i) | DependentAttribute::AggregatedNodeMaxFlow(i) => {
+                    self.aggregated_nodes.get(i.0).map(|n| n.name())
+                }
+                DependentAttribute::AggregatedStorageNodeMinVolume(i)
+                | DependentAttribute::AggregatedStorageNodeMaxVolume(i) => {
+                    self.aggregated_storage_nodes.get(i.0).map(|n| n.name())
+                }
+                DependentAttribute::VirtualStorageCost(i) => self.virtual_storage_nodes.get(i.0).map(|n| n.name()),
+            };
+            match node {
+                Some(node) => attribute.describe(node),
+                None => format!("{attribute:?}"),
+            }
+        };
+        let mut description = String::new();
+        for (i, attribute) in cycle.iter().enumerate() {
+            description.push_str(match i {
+                0 => "the ",
+                1 => " is calculated from the ",
+                _ => ", which is calculated from the ",
+            });
+            description.push_str(&describe(attribute));
+        }
+        description
     }
 
     /// Calculate each node attribute that is set directly from a metric that can change within a
@@ -2276,6 +2360,9 @@ impl NetworkBuilder {
             calculate_before_solve(node.name().to_string(), node.attribute_metrics_mut());
         }
         for node in self.aggregated_nodes.iter_mut() {
+            calculate_before_solve(node.name().to_string(), node.attribute_metrics_mut());
+        }
+        for node in self.virtual_storage_nodes.iter_mut() {
             calculate_before_solve(node.name().to_string(), node.attribute_metrics_mut());
         }
     }
@@ -3136,6 +3223,57 @@ mod tests {
         let recorder =
             AssertionF64RecorderBuilder::new("relay-flow", UnresolvedMetricF64::NodeInFlow("relay".into()), expected);
         network.recorder(Box::new(recorder));
+
+        let model = ModelBuilder::new(default_domain(), network).build().unwrap();
+
+        run_all_solvers(&model, &["ipm-ocl-f64", "ipm-simd"], &[], &[]);
+    }
+
+    /// A cost calculated directly from a storage node's volume, whether a node's own or that of a
+    /// virtual storage node it belongs to, is the volume when the time-step starts.
+    #[test]
+    fn test_cost_from_volume_is_the_value_the_solver_used() {
+        use crate::node::CostAggFunc;
+        use crate::virtual_storage::{
+            VirtualStorageActivePeriod, VirtualStorageNodeBuilder, VirtualStorageReset, VirtualStorageResetVolume,
+        };
+
+        let mut network = simple_storage_network();
+
+        // Neither node takes any flow, so the costs don't affect the reservoir.
+        network.node(NodeBuilder::input("spare"));
+        let mut own_cost = NodeBuilder::output("own-cost");
+        own_cost.cost(UnresolvedMetricF64::NodeVolume("reservoir".into()));
+        network.node(own_cost);
+        network.connect("spare", "own-cost");
+        let mut vs_cost = NodeBuilder::output("vs-cost");
+        vs_cost.cost_agg_func(CostAggFunc::Sum).unwrap();
+        network.node(vs_cost);
+        network.connect("spare", "vs-cost");
+
+        let mut vs = VirtualStorageNodeBuilder::new(
+            "vs",
+            &["vs-cost".into()],
+            &[1.0],
+            crate::node::UnresolvedStorageInitialVolume::Proportional(1.0),
+            VirtualStorageReset::Never,
+            VirtualStorageResetVolume::Initial,
+            VirtualStorageActivePeriod::Always,
+        );
+        vs.cost(UnresolvedMetricF64::NodeVolume("reservoir".into()))
+            .max_volume(f64::MAX.into());
+        network.virtual_storage_node(vs);
+
+        // The reservoir starts at 100 and supplies 10 each time-step.
+        let expected = Array2::from_shape_fn((15, 10), |(i, _j)| (100.0 - 10.0 * i as f64).max(0.0));
+        for node in ["own-cost", "vs-cost"] {
+            let recorder = AssertionF64RecorderBuilder::new(
+                &format!("{node}-cost"),
+                UnresolvedMetricF64::NodeCost(node.into()),
+                expected.clone(),
+            );
+            network.recorder(Box::new(recorder));
+        }
 
         let model = ModelBuilder::new(default_domain(), network).build().unwrap();
 
