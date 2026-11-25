@@ -1607,7 +1607,7 @@ impl Display for EdgeIndex {
     }
 }
 
-#[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Debug)]
+#[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Debug)]
 pub struct AggregatedNodeIndex(usize);
 
 impl Deref for AggregatedNodeIndex {
@@ -1624,7 +1624,7 @@ impl Display for AggregatedNodeIndex {
     }
 }
 
-#[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Debug)]
+#[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Debug)]
 pub struct AggregatedStorageNodeIndex(usize);
 
 impl Deref for AggregatedStorageNodeIndex {
@@ -1803,7 +1803,12 @@ const BEFORE_SOLVE_SUB_NAME: &str = "before-solve";
 pub enum DependentAttribute {
     NodeMinFlow(NodeIndex),
     NodeMaxFlow(NodeIndex),
+    NodeMinVolume(NodeIndex),
     NodeMaxVolume(NodeIndex),
+    AggregatedNodeMinFlow(AggregatedNodeIndex),
+    AggregatedNodeMaxFlow(AggregatedNodeIndex),
+    AggregatedStorageNodeMinVolume(AggregatedStorageNodeIndex),
+    AggregatedStorageNodeMaxVolume(AggregatedStorageNodeIndex),
 }
 
 impl DependentAttribute {
@@ -1812,7 +1817,12 @@ impl DependentAttribute {
         let (attribute, kind) = match self {
             Self::NodeMinFlow(_) => ("MinFlow", "node"),
             Self::NodeMaxFlow(_) => ("MaxFlow", "node"),
+            Self::NodeMinVolume(_) => ("MinVolume", "node"),
             Self::NodeMaxVolume(_) => ("MaxVolume", "node"),
+            Self::AggregatedNodeMinFlow(_) => ("MinFlow", "aggregated node"),
+            Self::AggregatedNodeMaxFlow(_) => ("MaxFlow", "aggregated node"),
+            Self::AggregatedStorageNodeMinVolume(_) => ("MinVolume", "aggregated storage node"),
+            Self::AggregatedStorageNodeMaxVolume(_) => ("MaxVolume", "aggregated storage node"),
         };
         format!("{attribute} of {kind} `{node}`")
     }
@@ -2207,12 +2217,35 @@ impl NetworkBuilder {
     /// Find the parameters each node attribute is calculated from.
     fn attribute_parameters(&self, maps: &ResolutionMaps) -> HashMap<DependentAttribute, Vec<ParameterName>> {
         let mut direct: HashMap<DependentAttribute, Vec<AttributeDependency>> = HashMap::new();
+        let mut add = |attribute: DependentAttribute, dependency: Option<AttributeDependency>| {
+            direct.entry(attribute).or_default().extend(dependency);
+        };
         for (i, node) in self.nodes.iter().enumerate() {
             for (attribute, metric) in node.attribute_metrics(NodeIndex(i)) {
-                direct
-                    .entry(attribute)
-                    .or_default()
-                    .extend(metric.attribute_dependency(maps));
+                add(attribute, metric.attribute_dependency(maps));
+            }
+        }
+        for (i, node) in self.aggregated_nodes.iter().enumerate() {
+            for (attribute, metric) in node.attribute_metrics(AggregatedNodeIndex(i)) {
+                add(attribute, metric.attribute_dependency(maps));
+            }
+        }
+        // An aggregated storage node's volume bounds are the sums of its members'.
+        for (i, node) in self.aggregated_storage_nodes.iter().enumerate() {
+            let index = AggregatedStorageNodeIndex(i);
+            for member in node.nodes().iter().filter_map(|name| maps.nodes.get(name)) {
+                add(
+                    DependentAttribute::AggregatedStorageNodeMinVolume(index),
+                    Some(AttributeDependency::Attribute(DependentAttribute::NodeMinVolume(
+                        *member,
+                    ))),
+                );
+                add(
+                    DependentAttribute::AggregatedStorageNodeMaxVolume(index),
+                    Some(AttributeDependency::Attribute(DependentAttribute::NodeMaxVolume(
+                        *member,
+                    ))),
+                );
             }
         }
         flatten_attribute_dependencies(&direct)
@@ -2227,18 +2260,23 @@ impl NetworkBuilder {
     ///
     /// [`BeforeMetricParameter`]: crate::parameters::BeforeMetricParameter
     fn calculate_attributes_before_solve(&mut self) {
-        for node in self.nodes.iter_mut() {
-            let parent = node.name().to_string();
-            for (attribute, metric) in node.attribute_metrics_mut() {
+        let parameters = &mut self.parameters;
+        let mut calculate_before_solve = |parent: String, attributes: Vec<(&str, &mut UnresolvedMetricF64)>| {
+            for (attribute, metric) in attributes {
                 if metric.is_fixed_within_timestep() {
                     continue;
                 }
                 // The sub-name keeps it apart from any parameter the model adds to the node.
                 let name = ParameterName::new_with_subname(attribute, Some(BEFORE_SOLVE_SUB_NAME), Some(&parent));
                 let original = std::mem::replace(metric, UnresolvedMetricF64::new_parameter_before(name.clone()));
-                self.parameters
-                    .f64(Box::new(BeforeMetricParameterBuilder::new(name, original)));
+                parameters.f64(Box::new(BeforeMetricParameterBuilder::new(name, original)));
             }
+        };
+        for node in self.nodes.iter_mut() {
+            calculate_before_solve(node.name().to_string(), node.attribute_metrics_mut());
+        }
+        for node in self.aggregated_nodes.iter_mut() {
+            calculate_before_solve(node.name().to_string(), node.attribute_metrics_mut());
         }
     }
 
@@ -3061,7 +3099,7 @@ mod tests {
         run_all_solvers(&model, &[], &[], &[]);
     }
 
-    /// A node's max flow calculated directly from a storage node's volume is the volume when the
+    /// A max flow calculated directly from a storage node's volume is the volume when the
     /// time-step starts, both for the solver and for a recorder that reads it after the solve.
     #[test]
     fn test_max_flow_from_volume_is_the_value_the_solver_used() {
@@ -3075,6 +3113,11 @@ mod tests {
             .cost((-1.0).into());
         network.node(relay);
         network.connect("spare", "relay");
+        let mut relay_agg = AggregatedNodeBuilder::new("relay-agg");
+        relay_agg
+            .nodes(vec!["relay".into()])
+            .max_flow(UnresolvedMetricF64::NodeVolume("reservoir".into()));
+        network.agg_node(relay_agg);
 
         // The reservoir starts at 100 and supplies 10 each time-step.
         let expected = Array2::from_shape_fn((15, 10), |(i, _j)| (100.0 - 10.0 * i as f64).max(0.0));
@@ -3084,13 +3127,19 @@ mod tests {
             expected.clone(),
         );
         network.recorder(Box::new(recorder));
+        let recorder = AssertionF64RecorderBuilder::new(
+            "relay-agg-max-flow",
+            UnresolvedMetricF64::AggregatedNodeMaxFlow("relay-agg".into()),
+            expected.clone(),
+        );
+        network.recorder(Box::new(recorder));
         let recorder =
             AssertionF64RecorderBuilder::new("relay-flow", UnresolvedMetricF64::NodeInFlow("relay".into()), expected);
         network.recorder(Box::new(recorder));
 
         let model = ModelBuilder::new(default_domain(), network).build().unwrap();
 
-        run_all_solvers(&model, &[], &[], &[]);
+        run_all_solvers(&model, &["ipm-ocl-f64", "ipm-simd"], &[], &[]);
     }
 
     #[test]
