@@ -13,3 +13,10 @@ ipm-common = { path = "../ipm-common" }
 nalgebra-sparse = { workspace = true }
 wide = { workspace = true }
 
+
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[bench]]
+name = "kernel"
+harness = false

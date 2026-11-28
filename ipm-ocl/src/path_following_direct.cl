@@ -161,7 +161,8 @@ __kernel void normal_eqn_step(
     __global REAL* restrict dw,
     __global REAL* restrict tmp,
     __global REAL* restrict tmp2,
-    __global uchar* restrict status
+    __global uchar* restrict status,
+    __global uint* restrict iterations
 ) {
     /* Perform a single step of the path-following algorithm.
 
@@ -255,6 +256,8 @@ __kernel void normal_eqn_step(
         vector_update(w, dw, 1.0, theta, wsize);
 
         status[gid] = 1;
+        // Count the steps taken so the host can report them.
+        iterations[gid] += 1;
     }
 }
 

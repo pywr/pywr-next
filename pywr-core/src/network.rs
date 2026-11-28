@@ -179,6 +179,11 @@ impl NetworkTimings {
         self.timesteps_completed as f64 / self.total_step_duration.as_secs_f64()
     }
 
+    /// The solver's timings and iteration counts, summed over every solve.
+    pub fn solver_timings(&self) -> &SolverTimings {
+        &self.solve
+    }
+
     /// Print a summary of the timings to the log.
     pub fn print_table(&self, network: &Network) -> Result<(), ParameterCollectionIdMismatchError> {
         let total_duration = self.total_step_duration.as_secs_f64();
@@ -227,6 +232,14 @@ impl NetworkTimings {
             self.solve.save_solution.as_secs_f64(),
             100.0 * self.solve.save_solution.as_secs_f64() / total_duration,
         );
+
+        let iterations = &self.solve.iterations;
+        if let (Some(min), Some(mean), Some(max)) = (iterations.min(), iterations.mean(), iterations.max()) {
+            info!(
+                "{: <24} | {min} / {mean:.2} / {max} (min / mean / max)",
+                "Solver::iterations"
+            );
+        }
 
         // Difference between total and the parts counted in the timings
         let not_counted = total_duration

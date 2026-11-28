@@ -130,7 +130,14 @@ pub fn normal_matrix_cholesky_decomposition(
 /// L is a lower triangular matrix. Entries are stored such that the lth
 /// entry of L is the i(i + 1)/2 + j entry in dense i, j  coordinates.
 ///
-fn cholesky_solve(a_size: usize, l_ptr: &LIndices, lt_ptr: &LTIndices, l_data: &[f64x4], b: &[f64x4], x: &mut [f64x4]) {
+pub fn cholesky_solve(
+    a_size: usize,
+    l_ptr: &LIndices,
+    lt_ptr: &LTIndices,
+    l_data: &[f64x4],
+    b: &[f64x4],
+    x: &mut [f64x4],
+) {
     // Forward substitution
     for i in 0..a_size {
         x[i] = b[i];

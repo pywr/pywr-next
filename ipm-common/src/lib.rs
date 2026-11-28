@@ -1,5 +1,17 @@
+mod lp_batch;
+
+pub use lp_batch::{LpBatch, LpBatchError};
 use nalgebra_sparse::csr::CsrMatrix;
 use std::cmp::Ordering;
+
+/// The outcome of solving a single linear program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LpStatus {
+    /// The number of path-following steps taken before the solve stopped.
+    pub iterations: u32,
+    /// Whether the linear program met its tolerances within the iteration limit.
+    pub converged: bool,
+}
 
 /// The indices for the LDL decomposition of A*AT
 #[derive(Debug)]

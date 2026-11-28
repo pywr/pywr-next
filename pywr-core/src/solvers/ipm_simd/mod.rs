@@ -606,6 +606,7 @@ pub struct SimdIpmF64Solver {
     ipm: Vec<PathFollowingDirectSimdSolver>,
     tolerances: Tolerances,
     max_iterations: NonZeroUsize,
+    num_scenarios: usize,
 }
 
 impl MultiStateSolverConfig for SimdIpmSolverSettings {
@@ -649,7 +650,46 @@ impl MultiStateSolverConfig for SimdIpmSolverSettings {
             ipm: ipms,
             tolerances: self.tolerances(),
             max_iterations: self.max_iterations(),
+            num_scenarios,
         }))
+    }
+}
+
+impl SimdIpmF64Solver {
+    /// The linear programs most recently given to the interior point method.
+    ///
+    /// There is one program per scenario, holding the bounds and costs from the last call to
+    /// [`MultiStateSolver::solve`]. This is used to capture programs for the benchmarks and
+    /// tests of the interior point method.
+    pub fn lp_batch(&self, name: &str) -> ipm_simd::LpBatch {
+        let first = self.built.first().expect("The solver was set up with no scenarios.");
+        let matrix = first.lp.get_full_matrix();
+        let num_rows = matrix.nrows();
+        let num_cols = first.lp.num_cols;
+
+        let mut b = Vec::with_capacity(self.num_scenarios);
+        let mut c = Vec::with_capacity(self.num_scenarios);
+
+        for (chunk, built) in self.built.iter().enumerate() {
+            // The last chunk may have fewer scenarios than lanes; the spare lanes are padding.
+            let num_lanes = (self.num_scenarios - chunk * 4).min(4);
+            for lane in 0..num_lanes {
+                b.push(built.row_upper().iter().map(|v| v.as_array()[lane]).collect());
+                c.push(built.col_obj_coef().iter().map(|v| v.as_array()[lane]).collect());
+            }
+        }
+
+        ipm_simd::LpBatch {
+            name: name.to_string(),
+            num_rows,
+            num_cols,
+            num_inequality_constraints: first.lp.inequality.nrows(),
+            row_offsets: matrix.row_starts,
+            col_indices: matrix.columns,
+            values: matrix.elements,
+            b,
+            c,
+        }
     }
 }
 
@@ -660,18 +700,16 @@ impl MultiStateSolver for SimdIpmF64Solver {
         timestep: &Timestep,
         states: &mut [State],
     ) -> Result<SolverTimings, SolverSolveError> {
-        // TODO complete the timings
-        let timings = SolverTimings::default();
-
-        // TODO this will miss off anything that doesn't divide in to 4
+        // The timings are summed over the chunks; when the chunks are solved in parallel this
+        // is the total time across all threads, not the elapsed time.
         states
             .par_chunks_mut(4)
             .zip(&mut self.built)
             .zip(&mut self.ipm)
-            .for_each(|((chunk_states, built), ipm)| {
+            .map(|((chunk_states, built), ipm)| {
                 let mut timings = SolverTimings::default();
 
-                built.update(network, timestep, chunk_states, &mut timings).unwrap();
+                built.update(network, timestep, chunk_states, &mut timings)?;
 
                 let now = Instant::now();
 
@@ -682,7 +720,21 @@ impl MultiStateSolver for SimdIpmF64Solver {
                     self.max_iterations,
                 );
 
-                timings.solve = now.elapsed();
+                timings.solve += now.elapsed();
+
+                // Lanes beyond the number of states are padding, and are not counted.
+                let status = &solution.status[..chunk_states.len()];
+                let num_failed = status.iter().filter(|s| !s.converged).count();
+                if num_failed > 0 {
+                    return Err(SolverSolveError::IpmNotConverged {
+                        num_failed,
+                        num_solved: status.len(),
+                        max_iterations: self.max_iterations.get(),
+                    });
+                }
+                for lane_status in status {
+                    timings.iterations.record(lane_status.iterations as u64);
+                }
 
                 let start_save_solution = Instant::now();
 
@@ -693,19 +745,20 @@ impl MultiStateSolver for SimdIpmF64Solver {
 
                 for edge in network.edges() {
                     let col = built.col_for_edge(&edge.index());
-                    let flows = solution[col];
+                    let flows = solution.x[col];
 
                     for (state, flow) in chunk_states.iter_mut().zip(flows.as_array()) {
                         if !flow.is_finite() {
                             panic!("Non-finite flow encountered from solver. Edge: {edge:#?}, value: {flow}")
                         }
-                        state.get_mut_network_state().add_flow(edge, timestep, *flow).unwrap();
+                        state.get_mut_network_state().add_flow(edge, timestep, *flow)?;
                     }
                 }
 
                 timings.save_solution += start_save_solution.elapsed();
-            });
 
-        Ok(timings)
+                Ok(timings)
+            })
+            .try_reduce(SolverTimings::default, |a, b| Ok(a + b))
     }
 }

@@ -69,6 +69,10 @@ parquet = { workspace = true, features = ["zstd"] }
 [dev-dependencies]
 criterion = { workspace = true, features = ["html_reports"] }
 
+[[example]]
+name = "dump_ipm_lps"
+required-features = ["ipm-simd"]
+
 [[bench]]
 name = "random_models"
 harness = false

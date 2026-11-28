@@ -1229,12 +1229,15 @@ name = "ipm-common"
 version = "0.1.0"
 dependencies = [
  "nalgebra-sparse",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "ipm-ocl"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "ipm-common",
  "log",
  "nalgebra-sparse",
@@ -1245,6 +1248,7 @@ dependencies = [
 name = "ipm-simd"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "ipm-common",
  "nalgebra-sparse",
  "wide",
