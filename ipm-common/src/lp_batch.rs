@@ -9,8 +9,8 @@ use std::path::Path;
 ///
 /// The programs are in the form the interior point kernels take: the first
 /// `num_inequality_constraints` rows are `Ax <= b`, the remaining rows are `Ax = b`, and all
-/// columns are non-negative. The objective `c` is minimised. This is used to capture programs
-/// from model runs so the kernels can be benchmarked and tested on their own.
+/// columns are non-negative. The objective `c.x` is maximised. This is used to capture
+/// programs from model runs so the kernels can be benchmarked and tested on their own.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LpBatch {
     pub name: String,
@@ -25,6 +25,10 @@ pub struct LpBatch {
     pub b: Vec<Vec<f64>>,
     /// The objective coefficients of each program; each entry has `num_cols` values.
     pub c: Vec<Vec<f64>>,
+    /// The optimal objective of each program from another solver, where one was used. This is
+    /// either empty or has one value per program.
+    #[serde(default)]
+    pub reference_objective: Vec<f64>,
 }
 
 #[derive(Debug)]
@@ -86,6 +90,13 @@ impl LpBatch {
         if self.num_inequality_constraints > self.num_rows {
             return invalid("more inequality constraints than rows".to_string());
         }
+        if !self.reference_objective.is_empty() && self.reference_objective.len() != self.b.len() {
+            return invalid(format!(
+                "{} reference objectives for {} programs",
+                self.reference_objective.len(),
+                self.b.len()
+            ));
+        }
         if self.b.iter().any(|b| b.len() != self.num_rows) {
             return invalid(format!("every `b` vector must have {} values", self.num_rows));
         }
@@ -119,8 +130,15 @@ impl LpBatch {
             ));
         }
 
+        if self.reference_objective.is_empty() != other.reference_objective.is_empty() {
+            return Err(LpBatchError::Invalid(
+                "cannot join a batch that has reference objectives with one that does not".to_string(),
+            ));
+        }
+
         self.b.extend(other.b);
         self.c.extend(other.c);
+        self.reference_objective.extend(other.reference_objective);
         Ok(())
     }
 
@@ -166,6 +184,7 @@ mod tests {
             values: vec![1.0, 1.0, -1.0],
             b: vec![vec![5.0, 0.0]],
             c: vec![vec![-1.0, 0.5]],
+            reference_objective: vec![],
         }
     }
 

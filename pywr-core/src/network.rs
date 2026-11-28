@@ -913,7 +913,7 @@ impl Network {
 
         // Now solve all the LPs simultaneously
 
-        let solve_timings = solver.solve(self, timestep, &mut state.states).unwrap();
+        let solve_timings = solver.solve(self, timestep, &mut state.states)?;
         // State now contains updated parameter values AND updated network state
         timings.solve += solve_timings;
 
@@ -950,6 +950,12 @@ impl Network {
     /// Calculate the set of [`SolverFeatures`] required to correctly run this network.
     pub fn required_features(&self) -> HashSet<SolverFeatures> {
         let mut features = HashSet::new();
+
+        // Minimum flows are required if any node defines one. Its value cannot be known here,
+        // so a minimum flow that is always zero still requires the feature.
+        if self.nodes.iter().any(|n| n.has_min_flow()) {
+            features.insert(SolverFeatures::NodeMinFlow);
+        }
 
         // Aggregated node feature required if there are any aggregated nodes
         if !self.aggregated_nodes.is_empty() {
@@ -2420,6 +2426,36 @@ mod tests {
         assert_eq!(link_node.get_incoming_edges().unwrap().len(), 1);
         assert_eq!(link_node.get_outgoing_edges().unwrap().len(), 1);
         assert_eq!(output_node.get_incoming_edges().unwrap().len(), 1);
+    }
+
+    /// A minimum flow on any node requires a solver that supports them.
+    #[test]
+    fn test_min_flow_requires_solver_feature() {
+        let build = |min_flow: Option<f64>| {
+            let mut builder = NetworkBuilder::default();
+            let mut input = NodeBuilder::input("input");
+            if let Some(min_flow) = min_flow {
+                input.min_flow(min_flow.into());
+            }
+            builder.node(input).node(NodeBuilder::output("output"));
+            builder.connect("input", "output");
+
+            let (network, _) = builder.build(&default_domain(), &HashMap::new()).unwrap();
+            network
+        };
+
+        assert!(!build(None).required_features().contains(&SolverFeatures::NodeMinFlow));
+        // The value is not known when the features are found, so zero still requires it.
+        assert!(
+            build(Some(0.0))
+                .required_features()
+                .contains(&SolverFeatures::NodeMinFlow)
+        );
+        assert!(
+            build(Some(1.0))
+                .required_features()
+                .contains(&SolverFeatures::NodeMinFlow)
+        );
     }
 
     #[test]

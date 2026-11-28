@@ -169,6 +169,9 @@ impl AddAssign for SolverTimings {
 /// to solve a given model.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub enum SolverFeatures {
+    /// A minimum flow on a node. A model requires this if any node defines a minimum flow,
+    /// whatever its value.
+    NodeMinFlow,
     AggregatedNode,
     AggregatedNodeFactors,
     AggregatedNodeDynamicFactors,

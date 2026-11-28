@@ -89,6 +89,7 @@ impl SolverConfig for MicroLpSolverSettings {
 
     fn features(&self) -> &'static [SolverFeatures] {
         &[
+            SolverFeatures::NodeMinFlow,
             SolverFeatures::VirtualStorage,
             SolverFeatures::MutualExclusivity,
             SolverFeatures::AggregatedNode,

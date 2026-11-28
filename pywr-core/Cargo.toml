@@ -71,7 +71,7 @@ criterion = { workspace = true, features = ["html_reports"] }
 
 [[example]]
 name = "dump_ipm_lps"
-required-features = ["ipm-simd"]
+required-features = ["ipm-simd", "clp"]
 
 [[bench]]
 name = "random_models"

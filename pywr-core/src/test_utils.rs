@@ -530,7 +530,7 @@ fn check_features_and_run_multi<C>(
     model: &Model,
     solver_config: &C,
     expect_features: bool,
-    _expected_outputs: &[Box<dyn VerifyExpected>],
+    expected_outputs: &[Box<dyn VerifyExpected>],
 ) where
     C: MultiStateSolverConfig + Default,
 {
@@ -545,7 +545,12 @@ fn check_features_and_run_multi<C>(
         );
         model
             .run_multi_scenario(solver_config)
-            .unwrap_or_else(|_| panic!("Failed to solve with: {}", solver_config.name()));
+            .unwrap_or_else(|e| panic!("Failed to solve with {}: {}", solver_config.name(), e));
+
+        // Verify any expected outputs
+        for expected_output in expected_outputs {
+            expected_output.verify();
+        }
     } else {
         assert!(
             !has_features,
@@ -720,8 +725,8 @@ pub struct MultiScenarioComparison {
     pub solver_timings: crate::solvers::SolverTimings,
 }
 
-/// The value of the linear program's objective for the flows in `state`.
-fn objective_value(model: &Model, timestep: &crate::timestep::Timestep, state: &crate::state::State) -> f64 {
+/// The total cost of the flows in `state`, which is the objective the solvers minimise.
+pub fn objective_value(model: &Model, timestep: &crate::timestep::Timestep, state: &crate::state::State) -> f64 {
     let network = model.network();
     network
         .edges()

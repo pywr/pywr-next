@@ -373,7 +373,8 @@ impl BuiltSolver {
                         let ub: Vec<f64> = states
                             .iter()
                             .map(|state| {
-                                // TODO check for non-zero lower bounds and error?
+                                // Only the maximum flow is applied. A model with a minimum flow
+                                // requires `SolverFeatures::NodeMinFlow`, which this solver lacks.
                                 match node.get_bounds(network, state).expect("Failed to get node bounds.") {
                                     NodeBounds::Flow(bounds) => bounds.max_flow.min(B_MAX),
                                     _ => panic!("Flow bounds expected for Input, Output and Link nodes."),
@@ -689,6 +690,7 @@ impl SimdIpmF64Solver {
             values: matrix.elements,
             b,
             c,
+            reference_objective: Vec::new(),
         }
     }
 }

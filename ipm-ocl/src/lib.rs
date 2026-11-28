@@ -1,5 +1,5 @@
-pub use ipm_common::LpStatus;
 use ipm_common::SparseNormalCholeskyIndices;
+pub use ipm_common::{LpBatch, LpStatus};
 use log::debug;
 use nalgebra_sparse::csr::CsrMatrix;
 use std::num::NonZeroUsize;

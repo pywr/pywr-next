@@ -2,16 +2,17 @@
 //!
 //! The programs are written as JSON for the interior point kernel benchmarks in the `ipm-simd`
 //! and `ipm-ocl` crates. Each file holds the programs of a few scenarios at a few time-steps of
-//! one model. Run this again if the kernels' input form changes:
+//! one model, with the optimal objective Clp finds for each. Run this again if the kernels'
+//! input form changes:
 //!
 //! ```text
-//! cargo run --release -p pywr-core --no-default-features --features ipm-simd \
+//! cargo run --release -p pywr-core --no-default-features --features ipm-simd,clp \
 //!     --example dump_ipm_lps -- ipm-common/fixtures
 //! ```
 use ipm_simd::LpBatch;
 use pywr_core::models::ModelTimings;
-use pywr_core::solvers::SimdIpmSolverSettings;
-use pywr_core::test_utils::make_random_model_builder;
+use pywr_core::solvers::{ClpSolverSettings, SimdIpmSolverSettings};
+use pywr_core::test_utils::{make_random_model_builder, objective_value};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::path::PathBuf;
@@ -48,16 +49,34 @@ fn main() {
             .setup_multi_scenario(&settings)
             .expect("Failed to setup the model.");
         let mut timings = ModelTimings::new_without_component_timings();
+        // The same model is run with Clp to give a reference objective for each program.
+        let mut ref_state = model
+            .setup(&ClpSolverSettings::default())
+            .expect("Failed to setup the reference model.");
+        let mut ref_timings = ModelTimings::new_without_component_timings();
         let name = format!("random-{n_sys:03}-{DENSITY}");
         let mut batch: Option<LpBatch> = None;
 
-        for timestep in 0..model.domain().time().timesteps().len() {
+        for (timestep_idx, timestep) in model.domain().time().timesteps().iter().enumerate() {
             model
                 .step_multi_scenario(&mut state, &pool, timings.network_timings_mut())
                 .expect("Failed to step the model.");
+            model
+                .step(&mut ref_state, None, ref_timings.network_timings_mut())
+                .expect("Failed to step the reference model.");
 
-            if timestep % TIMESTEP_INTERVAL == 0 {
-                let step_batch = state.solvers().lp_batch(&name);
+            if timestep_idx % TIMESTEP_INTERVAL == 0 {
+                let mut step_batch = state.solvers().lp_batch(&name);
+                // The kernels maximise, so their objective is the negative of the total cost.
+                step_batch.reference_objective = model
+                    .domain()
+                    .scenarios()
+                    .indices()
+                    .iter()
+                    .map(|scenario_index| {
+                        -objective_value(&model, timestep, ref_state.network_state().state(scenario_index))
+                    })
+                    .collect();
                 match batch.as_mut() {
                     Some(batch) => batch
                         .extend(step_batch)
