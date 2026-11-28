@@ -197,7 +197,9 @@ pub enum SolverSolveError {
     NodeIndexNotFound(NodeIndex),
     #[error("Aggregated node index not found: {0}")]
     AggregatedNodeIndexNotFound(AggregatedNodeIndex),
-    #[error("missing solver features")]
+    #[error(
+        "Cbc cannot change constraint coefficients during a run, which mutual-exclusivity nodes with non-constant bounds need, as their coefficients are updated every time-step. Use `highs` or `microlp` instead."
+    )]
     MissingSolverFeatures,
     #[error("Network state error.")]
     NetworkStateError(#[from] crate::state::NetworkStateError),
