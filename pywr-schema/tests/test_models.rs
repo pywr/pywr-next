@@ -47,9 +47,10 @@ macro_rules! model_tests {
 // Each model lists the solvers that lack a feature it requires, then the solvers to skip.
 //
 // The interior point solvers are skipped for `agg-storage1`, `agg-storage2`, `agg-storage3`,
-// `deficit-agg2` and `reservoir-failure-levels1`. They run these models, but their results
-// differ from the expected values by more than the 1e-6 allowed: by about 1e-6 for most, 1e-5
-// for `deficit-agg2` and 6e-4 for `agg-storage3`.
+// `deficit-agg2` and `reservoir-failure-levels1`. Their results differ from the expected values
+// by more than the 1e-6 allowed: by about 1e-6 for most and 1e-5 for `deficit-agg2`. In
+// `agg-storage3` the piecewise storage nodes pass flow both ways between their parts, which
+// these solvers do not handle: the OpenCL solver is 6e-4 out and the SIMD solver fails.
 model_tests! {
     test_agg_storage1: ("agg-storage1.json", vec![("agg-storage1-expected.csv", ResultsShape::Long)], vec![], vec!["ipm-simd", "ipm-ocl-f64"]),
     test_agg_storage2: ("agg-storage2.json", vec![("agg-storage2-expected.csv", ResultsShape::Long)], vec![], vec!["ipm-simd", "ipm-ocl-f64"]),

@@ -14,7 +14,7 @@
 //! The iterations each fixture takes are printed before the timings, because a change to the
 //! algorithm shows there before it shows in the time.
 use criterion::{BenchmarkId, Criterion, SamplingMode, Throughput, criterion_group, criterion_main};
-use ipm_common::LpBatch;
+use ipm_common::{InequalityForm, LpBatch};
 use ipm_ocl::{GetClProgram, PathFollowingDirectClSolver, Tolerances};
 use std::hint::black_box;
 use std::num::NonZeroUsize;
@@ -34,6 +34,7 @@ fn load_fixtures() -> Vec<LpBatch> {
 
 fn new_solver(
     batch: &LpBatch,
+    form: &InequalityForm,
     num_lps: usize,
     queue: &ocl::Queue,
     program: &ocl::Program,
@@ -46,7 +47,7 @@ fn new_solver(
         batch.row_offsets.clone(),
         batch.col_indices.clone(),
         batch.values.clone(),
-        batch.num_inequality_constraints as u32,
+        form.num_inequality_constraints as u32,
         num_lps as u32,
     )
     .expect("Failed to create the OpenCL solver.")
@@ -85,9 +86,19 @@ fn bench_kernel(c: &mut Criterion) {
         device.name().unwrap_or_else(|_| "unknown".to_string())
     );
     eprintln!("ipm-ocl-kernel iterations (max {MAX_ITERATIONS}):");
-    for batch in &fixtures {
-        let mut solver = new_solver(batch, batch.num_lps(), &queue, &program);
-        let b = interleave(&batch.b, batch.num_rows, 1);
+    // This kernel does not have ranged rows, so the programs must be `<=` and `=` rows only.
+    let forms: Vec<InequalityForm> = fixtures
+        .iter()
+        .map(|batch| {
+            batch
+                .inequality_form()
+                .expect("The fixture has rows this kernel cannot take.")
+        })
+        .collect();
+
+    for (batch, form) in fixtures.iter().zip(&forms) {
+        let mut solver = new_solver(batch, form, batch.num_lps(), &queue, &program);
+        let b = interleave(&form.b, batch.num_rows, 1);
         let obj = interleave(&batch.c, batch.num_cols, 1);
         let solution = solver
             .solve(&queue, &b, &obj, MAX_ITERATIONS)
@@ -111,17 +122,17 @@ fn bench_kernel(c: &mut Criterion) {
     group.warm_up_time(Duration::from_secs(1));
     group.measurement_time(Duration::from_secs(2));
 
-    for batch in &fixtures {
+    for (batch, form) in fixtures.iter().zip(&forms) {
         group.throughput(Throughput::Elements(1));
         group.bench_function(BenchmarkId::new("setup", &batch.name), |bencher| {
-            bencher.iter(|| new_solver(black_box(batch), batch.num_lps(), &queue, &program))
+            bencher.iter(|| new_solver(black_box(batch), form, batch.num_lps(), &queue, &program))
         });
 
         for repeats in REPEATS {
             let num_lps = batch.num_lps() * repeats;
-            let b = interleave(&batch.b, batch.num_rows, repeats);
+            let b = interleave(&form.b, batch.num_rows, repeats);
             let obj = interleave(&batch.c, batch.num_cols, repeats);
-            let mut solver = new_solver(batch, num_lps, &queue, &program);
+            let mut solver = new_solver(batch, form, num_lps, &queue, &program);
 
             group.throughput(Throughput::Elements(num_lps as u64));
             group.bench_function(

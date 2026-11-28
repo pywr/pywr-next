@@ -36,32 +36,43 @@ fn new_solver(batch: &LpBatch) -> PathFollowingDirectSimdSolver {
         batch.row_offsets.clone(),
         batch.col_indices.clone(),
         batch.values.clone(),
-        batch.num_inequality_constraints,
     )
+}
+
+/// The bounds and objective of one group of four programs.
+struct LaneGroup {
+    num_lps: usize,
+    lower: Vec<f64x4>,
+    upper: Vec<f64x4>,
+    c: Vec<f64x4>,
 }
 
 /// Pack the programs into groups of four lanes.
 ///
-/// Returns the number of programs in each group with its `b` and `c`. A final group with
-/// fewer than four programs is padded by repeating its last program.
-fn pack_lanes(batch: &LpBatch) -> Vec<(usize, Vec<f64x4>, Vec<f64x4>)> {
+/// A final group with fewer than four programs is padded by repeating its last program.
+fn pack_lanes(batch: &LpBatch) -> Vec<LaneGroup> {
     let pack = |vectors: &[Vec<f64>], len: usize| -> Vec<f64x4> {
         (0..len)
             .map(|i| {
-                let mut lanes = [vectors[vectors.len() - 1][i]; 4];
-                for (lane, vector) in lanes.iter_mut().zip(vectors) {
-                    *lane = vector[i];
-                }
-                f64x4::from(lanes)
+                f64x4::from(std::array::from_fn::<f64, 4, _>(|lane| {
+                    vectors[lane.min(vectors.len() - 1)][i]
+                }))
             })
             .collect()
     };
+    let lower: Vec<_> = (0..batch.num_lps()).map(|lp| batch.lower(lp)).collect();
+    let upper: Vec<_> = (0..batch.num_lps()).map(|lp| batch.upper(lp)).collect();
 
-    batch
-        .b
+    lower
         .chunks(4)
+        .zip(upper.chunks(4))
         .zip(batch.c.chunks(4))
-        .map(|(b, c)| (b.len(), pack(b, batch.num_rows), pack(c, batch.num_cols)))
+        .map(|((lower, upper), c)| LaneGroup {
+            num_lps: c.len(),
+            lower: pack(lower, batch.num_rows),
+            upper: pack(upper, batch.num_rows),
+            c: pack(c, batch.num_cols),
+        })
         .collect()
 }
 
@@ -75,9 +86,9 @@ fn report_iterations(fixtures: &[LpBatch]) {
         let mut iterations = Vec::with_capacity(batch.num_lps());
         let mut failures = 0;
 
-        for (num_lps, b, c) in pack_lanes(batch) {
-            let solution = solver.solve(&b, &c, &tolerances, MAX_ITERATIONS);
-            for status in &solution.status[..num_lps] {
+        for group in pack_lanes(batch) {
+            let solution = solver.solve(&group.lower, &group.upper, &group.c, &tolerances, MAX_ITERATIONS);
+            for status in &solution.status[..group.num_lps] {
                 iterations.push(status.iterations);
                 failures += usize::from(!status.converged);
             }
@@ -123,8 +134,8 @@ fn bench_kernel(c: &mut Criterion) {
         // The numeric stages are measured at the solution of the first group of programs.
         // Their cost does not depend on the iterate, only on the sparsity pattern.
         let mut solver = new_solver(batch);
-        let (_, b0, c0) = &lanes[0];
-        solver.solve(b0, c0, &tolerances, MAX_ITERATIONS);
+        let first = &lanes[0];
+        solver.solve(&first.lower, &first.upper, &first.c, &tolerances, MAX_ITERATIONS);
 
         group.bench_function(BenchmarkId::new("factorise", &batch.name), |bencher| {
             bencher.iter(|| solver.refactorise())
@@ -140,8 +151,9 @@ fn bench_kernel(c: &mut Criterion) {
             bencher.iter_batched_ref(
                 || new_solver(batch),
                 |solver| {
-                    for (_, b, c) in &lanes {
-                        black_box(solver.solve(b, c, &tolerances, MAX_ITERATIONS).status);
+                    for group in &lanes {
+                        let solution = solver.solve(&group.lower, &group.upper, &group.c, &tolerances, MAX_ITERATIONS);
+                        black_box(solution.status[0]);
                     }
                 },
                 BatchSize::LargeInput,

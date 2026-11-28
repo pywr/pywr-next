@@ -1,6 +1,6 @@
 mod lp_batch;
 
-pub use lp_batch::{LpBatch, LpBatchError};
+pub use lp_batch::{InequalityForm, LpBatch, LpBatchError};
 use nalgebra_sparse::csr::CsrMatrix;
 use std::cmp::Ordering;
 
