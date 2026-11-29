@@ -4,12 +4,7 @@ use ipm_ocl::{ClReal, Tolerances};
 use std::marker::PhantomData;
 use std::num::NonZeroUsize;
 
-/// Single precision.
-#[derive(PartialEq, Debug)]
-pub struct F32;
-/// Double precision.
-#[derive(PartialEq, Debug)]
-pub struct F64;
+pub use crate::solvers::ipm_precision::{F32, F64};
 
 /// A precision the OpenCL solver can work in.
 pub trait Precision: Send + Sync + 'static {

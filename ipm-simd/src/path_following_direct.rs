@@ -36,14 +36,11 @@
 //! its iterates are no longer finite. A lane that has stopped takes no further steps.
 use crate::Tolerances;
 use crate::common::{Matrix, matrix_vector_product};
-use crate::lanes::Lanes;
+use crate::lanes::{LANES, Lanes};
 use ipm_common::{CholeskyPattern, LpOutcome};
 
 /// A bound at least this large in magnitude is treated as no bound at all.
 pub const INFINITE_BOUND: f64 = 1e20;
-
-/// The most lanes a group of values may have.
-pub const MAX_LANES: usize = 8;
 
 /// The fraction of the distance to the boundary that a step may take.
 const STEP_FRACTION: f64 = 0.995;
@@ -84,18 +81,11 @@ const PROGRESS_FRACTION: f64 = 0.9;
 /// A lane stops after this many steps in a row without progress once it is feasible.
 const STALL_LIMIT: u32 = 5;
 
-/// The value given to a pivot of the Cholesky factorisation that is exactly zero. It is large
-/// enough to hold that row's `dy` at zero for the step and to leave the other rows undisturbed.
-const SKIPPED_PIVOT: f64 = 1e128;
-
-/// The diagonal of the normal matrix for a row with neither bound. It is large enough to hold
-/// the row's `dy` at zero and to leave the other rows undisturbed.
-const FREE_ROW_DIAGONAL: f64 = 1e100;
-
 /// The kind of each row in each lane, for one solve.
 ///
 /// The indicators are one where they apply and zero where they do not.
-pub struct RowData<T> {
+pub struct RowData<T: Lanes> {
+    level: T::Level,
     /// The right-hand side `b` of `Ax + w = b`; zero for a row with neither bound.
     b: Vec<T>,
     /// One if the row has an upper bound and is not an equality.
@@ -114,15 +104,16 @@ pub struct RowData<T> {
 }
 
 impl<T: Lanes> RowData<T> {
-    pub fn new(num_rows: usize) -> Self {
+    pub fn new(level: T::Level, num_rows: usize) -> Self {
         Self {
-            b: vec![T::splat(0.0); num_rows],
-            has_upper: vec![T::splat(0.0); num_rows],
-            has_lower: vec![T::splat(0.0); num_rows],
-            has_slack: vec![T::splat(0.0); num_rows],
-            range: vec![T::splat(0.0); num_rows],
-            free: vec![T::splat(0.0); num_rows],
-            num_pairs: T::splat(0.0),
+            level,
+            b: vec![T::splat(level, 0.0); num_rows],
+            has_upper: vec![T::splat(level, 0.0); num_rows],
+            has_lower: vec![T::splat(level, 0.0); num_rows],
+            has_slack: vec![T::splat(level, 0.0); num_rows],
+            range: vec![T::splat(level, 0.0); num_rows],
+            free: vec![T::splat(level, 0.0); num_rows],
+            num_pairs: T::splat(level, 0.0),
         }
     }
 
@@ -130,26 +121,27 @@ impl<T: Lanes> RowData<T> {
     /// index `order` gives for it.
     ///
     /// A row whose lower bound is not below its upper bound is an equality at the upper bound.
+    #[inline(always)]
     pub fn set_bounds(&mut self, lower: &[T], upper: &[T], order: &[usize], num_cols: usize) {
-        assert!(T::LANES <= MAX_LANES);
-        let mut num_pairs = [num_cols as f64; MAX_LANES];
+        let level = self.level;
+        let mut num_pairs = [num_cols as f64; LANES];
 
         for row in 0..self.b.len() {
             let (lower, upper) = (lower[order[row]], upper[order[row]]);
 
-            let mut kinds = [RowKind::Free; MAX_LANES];
-            for (lane, kind) in kinds.iter_mut().enumerate().take(T::LANES) {
+            let mut kinds = [RowKind::Free; LANES];
+            for (lane, kind) in kinds.iter_mut().enumerate().take(LANES) {
                 *kind = RowKind::from_bounds(lower.lane(lane), upper.lane(lane));
                 num_pairs[lane] += kind.num_bounds();
             }
-            let indicator = |is: fn(RowKind) -> bool| T::from_fn(|lane| if is(kinds[lane]) { 1.0 } else { 0.0 });
+            let indicator = |is: fn(RowKind) -> bool| T::from_fn(level, |lane| if is(kinds[lane]) { 1.0 } else { 0.0 });
 
-            self.b[row] = T::from_fn(|lane| match kinds[lane] {
+            self.b[row] = T::from_fn(level, |lane| match kinds[lane] {
                 RowKind::Free => 0.0,
                 RowKind::Lower => lower.lane(lane),
                 RowKind::Upper | RowKind::Ranged | RowKind::Equality => upper.lane(lane),
             });
-            self.range[row] = T::from_fn(|lane| match kinds[lane] {
+            self.range[row] = T::from_fn(level, |lane| match kinds[lane] {
                 RowKind::Ranged => upper.lane(lane) - lower.lane(lane),
                 _ => 0.0,
             });
@@ -159,7 +151,7 @@ impl<T: Lanes> RowData<T> {
             self.free[row] = indicator(|kind| matches!(kind, RowKind::Free));
         }
 
-        self.num_pairs = T::from_fn(|lane| num_pairs[lane]);
+        self.num_pairs = T::from_fn(level, |lane| num_pairs[lane]);
     }
 }
 
@@ -219,15 +211,15 @@ pub struct PathData<T> {
 }
 
 impl<T: Lanes> PathData<T> {
-    pub fn new(num_rows: usize, num_cols: usize) -> Self {
+    pub fn new(level: T::Level, num_rows: usize, num_cols: usize) -> Self {
         Self {
-            x: vec![T::splat(0.0); num_cols],
-            z: vec![T::splat(0.0); num_cols],
-            y: vec![T::splat(0.0); num_rows],
-            w: vec![T::splat(0.0); num_rows],
-            t: vec![T::splat(0.0); num_rows],
-            v: vec![T::splat(0.0); num_rows],
-            q: vec![T::splat(0.0); num_rows],
+            x: vec![T::splat(level, 0.0); num_cols],
+            z: vec![T::splat(level, 0.0); num_cols],
+            y: vec![T::splat(level, 0.0); num_rows],
+            w: vec![T::splat(level, 0.0); num_rows],
+            t: vec![T::splat(level, 0.0); num_rows],
+            v: vec![T::splat(level, 0.0); num_rows],
+            q: vec![T::splat(level, 0.0); num_rows],
         }
     }
 }
@@ -276,9 +268,9 @@ pub struct WorkData<T> {
 }
 
 impl<T: Lanes> WorkData<T> {
-    pub fn new(num_rows: usize, num_cols: usize) -> Self {
-        let cols = || vec![T::splat(0.0); num_cols];
-        let rows = || vec![T::splat(0.0); num_rows];
+    pub fn new(level: T::Level, num_rows: usize, num_cols: usize) -> Self {
+        let cols = || vec![T::splat(level, 0.0); num_cols];
+        let rows = || vec![T::splat(level, 0.0); num_rows];
         Self {
             tmp: cols(),
             rd: cols(),
@@ -311,43 +303,47 @@ impl<T: Lanes> WorkData<T> {
 /// solution that the arithmetic cannot resolve, as when a program is infeasible by less than
 /// the tolerance, the merit can stop falling and then grow as the duals do. The best iterate is
 /// kept so that it can be returned instead.
-pub struct Progress<T> {
+pub struct Progress<T: Lanes> {
+    level: T::Level,
     /// The columns of the best iterate of each lane.
     best_x: Vec<T>,
-    best_merit: [f64; MAX_LANES],
+    best_merit: [f64; LANES],
     /// The smallest sum of the complementarity products of each lane so far.
-    best_gap: [f64; MAX_LANES],
+    best_gap: [f64; LANES],
     /// The steps taken since the merit last made progress.
-    stalled: [u32; MAX_LANES],
+    stalled: [u32; LANES],
 }
 
 impl<T: Lanes> Progress<T> {
-    pub fn new(num_cols: usize) -> Self {
+    pub fn new(level: T::Level, num_cols: usize) -> Self {
         Self {
-            best_x: vec![T::splat(0.0); num_cols],
-            best_merit: [f64::INFINITY; MAX_LANES],
-            best_gap: [f64::INFINITY; MAX_LANES],
-            stalled: [0; MAX_LANES],
+            level,
+            best_x: vec![T::splat(level, 0.0); num_cols],
+            best_merit: [f64::INFINITY; LANES],
+            best_gap: [f64::INFINITY; LANES],
+            stalled: [0; LANES],
         }
     }
 
     /// Forget the iterates of a previous solve.
     pub fn reset(&mut self) {
-        self.best_merit = [f64::INFINITY; MAX_LANES];
-        self.best_gap = [f64::INFINITY; MAX_LANES];
-        self.stalled = [0; MAX_LANES];
+        self.best_merit = [f64::INFINITY; LANES];
+        self.best_gap = [f64::INFINITY; LANES];
+        self.stalled = [0; LANES];
     }
 
     /// Return the lanes in `lanes` to their best iterate, where they have one.
+    #[inline(always)]
     pub fn restore_best(&self, lanes: u32, x: &mut [T]) {
-        let restore = T::from_fn(|lane| {
+        let level = self.level;
+        let restore = T::from_fn(level, |lane| {
             if lanes & (1 << lane) != 0 && self.best_merit[lane].is_finite() {
                 1.0
             } else {
                 0.0
             }
         });
-        let zero = T::splat(0.0);
+        let zero = T::splat(level, 0.0);
         for (x, &best) in x.iter_mut().zip(&self.best_x) {
             *x = restore.select_le(zero, *x, best);
         }
@@ -368,6 +364,7 @@ impl<T: Lanes> Progress<T> {
 ///
 /// A pivot that is small or negative for the same reason is still used, by its magnitude.
 /// Skipping those rows as well was tried and stops some programs converging.
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
 pub fn normal_matrix_cholesky_decomposition<T: Lanes>(
     a: &Matrix<T>,
@@ -378,7 +375,8 @@ pub fn normal_matrix_cholesky_decomposition<T: Lanes>(
     x: &mut [T],
     l_data: &mut [T],
 ) {
-    let zero = T::splat(0.0);
+    let level = a.level;
+    let zero = T::splat(level, 0.0);
 
     for k in 0..a.size {
         // Gather row `k` of `A D A^T`, up to the diagonal, into `x`.
@@ -418,11 +416,14 @@ pub fn normal_matrix_cholesky_decomposition<T: Lanes>(
         }
 
         let magnitude = pivot.abs();
-        l_data[pattern.col_offsets[k]] = magnitude.select_le(zero, T::splat(SKIPPED_PIVOT), magnitude).sqrt();
+        l_data[pattern.col_offsets[k]] = magnitude
+            .select_le(zero, T::splat(level, T::SKIPPED_PIVOT), magnitude)
+            .sqrt();
     }
 }
 
 /// Solve `L L^T x = b` for `x`, given `L` by columns.
+#[inline(always)]
 pub fn cholesky_solve<T: Lanes>(pattern: &CholeskyPattern, l_data: &[T], b: &[T], x: &mut [T]) {
     let n = pattern.col_offsets.len() - 1;
     x[..n].copy_from_slice(&b[..n]);
@@ -464,6 +465,7 @@ struct Vars<'a, T> {
 }
 
 impl<'a, T> Vars<'a, T> {
+    #[inline(always)]
     fn new(path: &'a mut PathData<T>, num_rows: usize, num_cols: usize) -> Self {
         Self {
             x: &mut path.x[..num_cols],
@@ -478,7 +480,8 @@ impl<'a, T> Vars<'a, T> {
 }
 
 /// The kind of each row, borrowed as slices.
-struct Rows<'a, T> {
+struct Rows<'a, T: Lanes> {
+    level: T::Level,
     b: &'a [T],
     has_upper: &'a [T],
     has_lower: &'a [T],
@@ -487,9 +490,11 @@ struct Rows<'a, T> {
     free: &'a [T],
 }
 
-impl<'a, T> Rows<'a, T> {
+impl<'a, T: Lanes> Rows<'a, T> {
+    #[inline(always)]
     fn new(rows: &'a RowData<T>, num_rows: usize) -> Self {
         Self {
+            level: rows.level,
             b: &rows.b[..num_rows],
             has_upper: &rows.has_upper[..num_rows],
             has_lower: &rows.has_lower[..num_rows],
@@ -506,6 +511,7 @@ impl<'a, T> Rows<'a, T> {
 /// Returns the reciprocals of the longest primal and dual steps along the direction that keep
 /// every variable that must be positive from becoming negative. A reciprocal of zero means any
 /// step is safe.
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn solve_direction<T: Lanes>(
     a: &Matrix<T>,
@@ -517,7 +523,8 @@ fn solve_direction<T: Lanes>(
     work: &mut WorkData<T>,
     dir: &mut Vars<T>,
 ) -> (T, T) {
-    let one = T::splat(1.0);
+    let level = rows.level;
+    let one = T::splat(level, 1.0);
     let num_rows = a.size;
     let num_cols = at.size;
     let tmp = &mut work.tmp[..num_cols];
@@ -560,8 +567,8 @@ fn solve_direction<T: Lanes>(
     //     dt = r_t - dw
     //     dq = (r_q - q dt) / t
     // and the step limits from the ratios of each direction to its variable.
-    let mut primal = T::splat(0.0);
-    let mut dual = T::splat(0.0);
+    let mut primal = T::splat(level, 0.0);
+    let mut dual = T::splat(level, 0.0);
 
     for row in 0..num_rows {
         dir.y[row] = dir.y[row] * (one - rows.free[row]);
@@ -595,6 +602,7 @@ fn solve_direction<T: Lanes>(
 ///
 /// The lanes whose bits are set in `done` have already stopped; they are not tested and take
 /// no step. Returns the outcome of each lane that stops at this step.
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
 pub fn normal_eqn_step<T: Lanes>(
     a: &Matrix<T>,  // Sparse A matrix
@@ -610,9 +618,10 @@ pub fn normal_eqn_step<T: Lanes>(
     c: &[T],
     tolerances: &Tolerances,
     done: u32,
-) -> [Option<LpOutcome>; MAX_LANES] {
-    let zero = T::splat(0.0);
-    let one = T::splat(1.0);
+) -> [Option<LpOutcome>; LANES] {
+    let level = rows.level;
+    let zero = T::splat(level, 0.0);
+    let one = T::splat(level, 1.0);
     let num_rows = a.size;
     let num_cols = at.size;
     let num_pairs = rows.num_pairs;
@@ -692,13 +701,13 @@ pub fn normal_eqn_step<T: Lanes>(
     let ax_w = ax_w_sq.sqrt();
     let aty_z = aty_z_sq.sqrt();
 
-    let mut outcomes = [None; MAX_LANES];
+    let mut outcomes = [None; LANES];
     let mut stopped = done;
     // The lanes whose iterate is the best so far, and those to be returned to their best.
     let mut improved = 0u32;
     let mut restore = 0u32;
 
-    for (lane, outcome) in outcomes.iter_mut().enumerate().take(T::LANES) {
+    for (lane, outcome) in outcomes.iter_mut().enumerate().take(LANES) {
         if done & (1 << lane) != 0 {
             continue;
         }
@@ -790,19 +799,19 @@ pub fn normal_eqn_step<T: Lanes>(
 
     // Keep the best iterate of each lane, and return to it the lanes that need it.
     if improved != 0 || restore != 0 {
-        let improved = T::from_fn(|lane| if improved & (1 << lane) != 0 { 1.0 } else { 0.0 });
-        let restore = T::from_fn(|lane| if restore & (1 << lane) != 0 { 1.0 } else { 0.0 });
+        let improved = T::from_fn(level, |lane| if improved & (1 << lane) != 0 { 1.0 } else { 0.0 });
+        let restore = T::from_fn(level, |lane| if restore & (1 << lane) != 0 { 1.0 } else { 0.0 });
         for (best, x) in progress.best_x.iter_mut().zip(vars.x.iter_mut()) {
             *best = improved.select_le(zero, *best, *x);
             *x = restore.select_le(zero, *x, *best);
         }
     }
 
-    if stopped.count_ones() as usize == T::LANES {
+    if stopped.count_ones() as usize == LANES {
         return outcomes;
     }
     // Zero in the lanes that have stopped.
-    let active = T::from_fn(|lane| if stopped & (1 << lane) != 0 { 0.0 } else { 1.0 });
+    let active = T::from_fn(level, |lane| if stopped & (1 << lane) != 0 { 0.0 } else { 1.0 });
 
     // Factorise the normal matrix.
     {
@@ -812,7 +821,7 @@ pub fn normal_eqn_step<T: Lanes>(
         for col in 0..num_cols {
             inv_x[col] = one / vars.x[col];
             inv_z[col] = one / vars.z[col];
-            d[col] = one / (vars.z[col] * inv_x[col] + T::splat(PRIMAL_REGULARISATION));
+            d[col] = one / (vars.z[col] * inv_x[col] + T::splat(level, PRIMAL_REGULARISATION));
         }
         let e = &mut work.e[..num_rows];
         let diag = &mut work.diag[..num_rows];
@@ -833,8 +842,9 @@ pub fn normal_eqn_step<T: Lanes>(
             // `E` is zero for an equality row and for a free row.
             e[row] = has_slack / (vars.v[row] * inv_su[row] + vars.q[row] * inv_sl[row] + (one - has_slack));
             let equality = (one - has_slack) * (one - rows.free[row]);
-            diag[row] =
-                e[row] + rows.free[row] * T::splat(FREE_ROW_DIAGONAL) + equality * T::splat(DUAL_REGULARISATION);
+            diag[row] = e[row]
+                + rows.free[row] * T::splat(level, T::FREE_ROW_DIAGONAL)
+                + equality * T::splat(level, DUAL_REGULARISATION);
         }
     }
     normal_matrix_cholesky_decomposition(
@@ -862,7 +872,7 @@ pub fn normal_eqn_step<T: Lanes>(
     // The centring parameter is chosen from how far the affine step would reduce the gap.
     let gap_affine = complementarity_after(&rows, &vars, &affine, alpha_p, alpha_d);
     // The gap can underflow to zero in a lane that cannot be solved; avoid dividing by it.
-    let ratio = gap_affine / gap.max(T::splat(f64::MIN_POSITIVE));
+    let ratio = gap_affine / gap.max(T::splat(level, T::MIN_POSITIVE));
     let sigma_mu = (ratio * ratio * ratio).min(one) * mu;
 
     // The corrector: aims for complementarity products of `sigma mu`, and corrects for the
@@ -875,7 +885,7 @@ pub fn normal_eqn_step<T: Lanes>(
         work.rq[row] = rows.has_lower[row] * (sigma_mu - vars.t[row] * vars.q[row] - affine.t[row] * affine.q[row]);
     }
     let (primal_limit, dual_limit) = solve_direction(a, at, factor, l_data, &rows, &vars, work, &mut delta);
-    let eta = T::splat(STEP_FRACTION);
+    let eta = T::splat(level, STEP_FRACTION);
     let mut alpha_p = step_length(primal_limit, eta);
     let mut alpha_d = step_length(dual_limit, eta);
 
@@ -883,9 +893,9 @@ pub fn normal_eqn_step<T: Lanes>(
     // far below the others, and the step then stalls. Where the step is short, try a more
     // centred direction without the correction, and take whichever goes further.
     let shortest = alpha_p.min(alpha_d);
-    let short = (0..T::LANES).any(|lane| stopped & (1 << lane) == 0 && shortest.lane(lane) < SHORT_STEP);
+    let short = (0..LANES).any(|lane| stopped & (1 << lane) == 0 && shortest.lane(lane) < SHORT_STEP);
     if short {
-        let centring = (sigma_mu / mu).max(T::splat(SAFE_CENTRING)) * mu;
+        let centring = (sigma_mu / mu).max(T::splat(level, SAFE_CENTRING)) * mu;
         for col in 0..num_cols {
             work.rxz[col] = centring - vars.x[col] * vars.z[col];
         }
@@ -899,7 +909,7 @@ pub fn normal_eqn_step<T: Lanes>(
         let safe_d = step_length(dual_limit, eta);
         // One where the lane's own step was short and the centred direction goes further, so
         // that each lane takes the same step as it would if solved on its own.
-        let use_safe = T::from_fn(|lane| {
+        let use_safe = T::from_fn(level, |lane| {
             let shortest = shortest.lane(lane);
             let safe = safe_p.lane(lane).min(safe_d.lane(lane));
             if shortest < SHORT_STEP && safe > shortest {
@@ -931,7 +941,7 @@ pub fn normal_eqn_step<T: Lanes>(
     // increase the gap, both take the shorter step instead.
     let gap_after = complementarity_after(&rows, &vars, &delta, alpha_p, alpha_d);
     let common = alpha_p.min(alpha_d);
-    let increases = T::from_fn(|lane| {
+    let increases = T::from_fn(level, |lane| {
         if gap_after.lane(lane) > gap.lane(lane) {
             1.0
         } else {
@@ -969,8 +979,10 @@ pub fn normal_eqn_step<T: Lanes>(
 
 /// The sum of the complementarity products after a primal step of `alpha_p` and a dual step of
 /// `alpha_d` along `dir`.
+#[inline(always)]
 fn complementarity_after<T: Lanes>(rows: &Rows<T>, vars: &Vars<T>, dir: &Vars<T>, alpha_p: T, alpha_d: T) -> T {
-    let mut gap = T::splat(0.0);
+    let level = rows.level;
+    let mut gap = T::splat(level, 0.0);
     for col in 0..vars.x.len() {
         gap += (vars.x[col] + alpha_p * dir.x[col]) * (vars.z[col] + alpha_d * dir.z[col]);
     }
@@ -988,13 +1000,16 @@ fn complementarity_after<T: Lanes>(rows: &Rows<T>, vars: &Vars<T>, dir: &Vars<T>
 ///
 /// This is `min(1, fraction / limit)`, written so that a limit of zero, or of negative zero,
 /// gives one rather than dividing by zero.
+#[inline(always)]
 fn step_length<T: Lanes>(limit: T, fraction: T) -> T {
     fraction / limit.max(fraction)
 }
 
 /// Move the primal variables `alpha_p` and the dual variables `alpha_d` along `delta`.
+#[inline(always)]
 fn take_step<T: Lanes>(rows: &Rows<T>, vars: &mut Vars<T>, delta: &Vars<T>, alpha_p: T, alpha_d: T) {
-    let one = T::splat(1.0);
+    let level = rows.level;
+    let one = T::splat(level, 1.0);
     for col in 0..vars.x.len() {
         vars.x[col] += alpha_p * delta.x[col];
         vars.z[col] += alpha_d * delta.z[col];
@@ -1017,9 +1032,11 @@ fn take_step<T: Lanes>(rows: &Rows<T>, vars: &mut Vars<T>, delta: &Vars<T>, alph
 /// mean of `1 + || b ||` and `1 + || c ||`, in the infinity norm. This puts the start near the
 /// scale of both the primal and the dual solutions, and keeps the complementarity products
 /// balanced.
+#[inline(always)]
 pub fn normal_eqn_init<T: Lanes>(rows: &RowData<T>, c: &[T], path: &mut PathData<T>) {
-    let zero = T::splat(0.0);
-    let one = T::splat(1.0);
+    let level = rows.level;
+    let zero = T::splat(level, 0.0);
+    let one = T::splat(level, 1.0);
 
     let norm_b = rows.b.iter().fold(zero, |norm, b| norm.max(b.abs()));
     let norm_c = c.iter().fold(zero, |norm, c| norm.max(c.abs()));
@@ -1036,7 +1053,7 @@ pub fn normal_eqn_init<T: Lanes>(rows: &RowData<T>, c: &[T], path: &mut PathData
 
         // The slack starts inside its bounds: at the initial value from the bound it has, or
         // midway where a row with both bounds is narrower than that.
-        let from_upper = ranged * initial.min(rows.range[row] * T::splat(0.5)) + (one - ranged) * initial;
+        let from_upper = ranged * initial.min(rows.range[row] * T::splat(level, 0.5)) + (one - ranged) * initial;
         path.w[row] = has_upper * from_upper - (one - has_upper) * has_lower * initial;
         path.t[row] = has_lower * (rows.range[row] - path.w[row]);
 

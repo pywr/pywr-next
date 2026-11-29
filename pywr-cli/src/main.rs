@@ -12,7 +12,9 @@ use pywr_core::solvers::{HighsSolverSettings, HighsSolverSettingsBuilder};
 #[cfg(feature = "microlp")]
 use pywr_core::solvers::{MicroLpSolverSettings, MicroLpSolverSettingsBuilder};
 #[cfg(feature = "ipm-simd")]
-use pywr_core::solvers::{SimdIpmSolverSettings, SimdIpmSolverSettingsBuilder};
+use pywr_core::solvers::{
+    SimdIpmF32SolverSettings, SimdIpmF32SolverSettingsBuilder, SimdIpmSolverSettings, SimdIpmSolverSettingsBuilder,
+};
 use pywr_core::test_utils::make_random_model_builder;
 use pywr_runner_service::RunnerServiceConfig;
 use pywr_schema::{ComponentConversionError, FileSystem, ModelSchema, MultiNetworkModelSchema, NetworkSchema};
@@ -35,6 +37,8 @@ enum Solver {
     CLIPMF64,
     #[cfg(feature = "ipm-simd")]
     IpmSimd,
+    #[cfg(feature = "ipm-simd")]
+    IpmSimdF32,
     #[cfg(feature = "microlp")]
     Microlp,
 }
@@ -53,6 +57,8 @@ impl Display for Solver {
             Solver::CLIPMF64 => write!(f, "clipmf64"),
             #[cfg(feature = "ipm-simd")]
             Solver::IpmSimd => write!(f, "ipm-simd"),
+            #[cfg(feature = "ipm-simd")]
+            Solver::IpmSimdF32 => write!(f, "ipm-simd-f32"),
             #[cfg(feature = "microlp")]
             Solver::Microlp => write!(f, "microlp"),
         }
@@ -469,6 +475,20 @@ macro_rules! run_with_solver {
                 let settings = settings_builder.build();
                 $model.run_multi_scenario(&settings)
             }
+            #[cfg(feature = "ipm-simd")]
+            Solver::IpmSimdF32 => {
+                let mut settings_builder = SimdIpmF32SolverSettingsBuilder::default();
+                if $threads > 1 {
+                    settings_builder = settings_builder.parallel();
+                    settings_builder = settings_builder.threads($threads);
+                }
+                if $ignore_feature_requirements {
+                    settings_builder = settings_builder.ignore_feature_requirements();
+                }
+
+                let settings = settings_builder.build();
+                $model.run_multi_scenario(&settings)
+            }
             #[cfg(feature = "microlp")]
             Solver::Microlp => {
                 let mut settings_builder = MicroLpSolverSettingsBuilder::default();
@@ -577,6 +597,8 @@ fn run_multi(
         Solver::CLIPMF64 => model.run_multi_scenario(&ClIpmF64Settings::default()),
         #[cfg(feature = "ipm-simd")]
         Solver::IpmSimd => model.run_multi_scenario(&SimdIpmSolverSettings::default()),
+        #[cfg(feature = "ipm-simd")]
+        Solver::IpmSimdF32 => model.run_multi_scenario(&SimdIpmF32SolverSettings::default()),
         #[cfg(feature = "microlp")]
         Solver::Microlp => model.run(&MicroLpSolverSettings::default()),
     }
@@ -611,6 +633,8 @@ fn run_random(num_systems: usize, density: usize, num_scenarios: usize, solver: 
         Solver::CLIPMF64 => model.run_multi_scenario(&ClIpmF64Settings::default()),
         #[cfg(feature = "ipm-simd")]
         Solver::IpmSimd => model.run_multi_scenario(&SimdIpmSolverSettings::default()),
+        #[cfg(feature = "ipm-simd")]
+        Solver::IpmSimdF32 => model.run_multi_scenario(&SimdIpmF32SolverSettings::default()),
         #[cfg(feature = "microlp")]
         Solver::Microlp => model.run(&MicroLpSolverSettings::default()),
     }
