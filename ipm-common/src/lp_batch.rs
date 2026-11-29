@@ -35,10 +35,15 @@ pub struct LpBatch {
 
 /// The programs of a batch as `Ax <= b` for the first rows and `Ax = b` for the rest.
 ///
-/// This is the form taken by kernels that do not have ranged rows.
+/// This is the form taken by kernels that do not have ranged rows. The rows are reordered so that
+/// the inequalities come first.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InequalityForm {
     pub num_inequality_constraints: usize,
+    /// The reordered constraint matrix in compressed sparse row form.
+    pub row_offsets: Vec<usize>,
+    pub col_indices: Vec<usize>,
+    pub values: Vec<f64>,
     /// The right-hand side of each program; each entry has one value per row.
     pub b: Vec<Vec<f64>>,
 }
@@ -107,11 +112,11 @@ impl LpBatch {
 
     /// The programs with only upper bounds and equalities, if they can be written that way.
     ///
-    /// This needs every row to be the same kind in every program, either `Ax <= u` or
-    /// `Ax = u`, with the inequality rows first.
+    /// This needs every row to be the same kind in every program, either `Ax <= u` or `Ax = u`.
     pub fn inequality_form(&self) -> Result<InequalityForm, LpBatchError> {
         let invalid = |msg: String| Err(LpBatchError::Invalid(msg));
-        let mut num_inequality_constraints = 0;
+        let mut inequalities = Vec::new();
+        let mut equalities = Vec::new();
 
         for row in 0..self.num_rows {
             let mut is_equality = None;
@@ -128,27 +133,38 @@ impl LpBatch {
             }
 
             match is_equality {
-                Some(false) if num_inequality_constraints != row => {
-                    return invalid(format!("inequality row {row} follows an equality row"));
-                }
-                Some(false) => num_inequality_constraints += 1,
-                _ => {}
+                Some(true) => equalities.push(row),
+                _ => inequalities.push(row),
             }
+        }
+
+        let order: Vec<usize> = inequalities.iter().chain(&equalities).copied().collect();
+        let mut row_offsets = vec![0];
+        let mut col_indices = Vec::with_capacity(self.col_indices.len());
+        let mut values = Vec::with_capacity(self.values.len());
+        for &row in &order {
+            let range = self.row_offsets[row]..self.row_offsets[row + 1];
+            col_indices.extend_from_slice(&self.col_indices[range.clone()]);
+            values.extend_from_slice(&self.values[range]);
+            row_offsets.push(col_indices.len());
         }
 
         let b = self
             .row_upper
             .iter()
             .map(|upper| {
-                upper
+                order
                     .iter()
-                    .map(|u| u.expect("Every row has an upper bound."))
+                    .map(|&row| upper[row].expect("Every row has an upper bound."))
                     .collect()
             })
             .collect();
 
         Ok(InequalityForm {
-            num_inequality_constraints,
+            num_inequality_constraints: inequalities.len(),
+            row_offsets,
+            col_indices,
+            values,
             b,
         })
     }
@@ -299,6 +315,20 @@ mod tests {
     fn inequality_form() {
         let form = batch().inequality_form().unwrap();
         assert_eq!(form.num_inequality_constraints, 1);
+        assert_eq!(form.b, vec![vec![5.0, 0.0]]);
+
+        // An equality before an inequality is moved after it.
+        let mut reordered = batch();
+        reordered.row_offsets = vec![0, 2, 3];
+        reordered.col_indices = vec![0, 1, 0];
+        reordered.values = vec![1.0, -1.0, 1.0];
+        reordered.row_lower = vec![vec![Some(0.0), None]];
+        reordered.row_upper = vec![vec![Some(0.0), Some(5.0)]];
+        let form = reordered.inequality_form().unwrap();
+        assert_eq!(form.num_inequality_constraints, 1);
+        assert_eq!(form.row_offsets, vec![0, 1, 3]);
+        assert_eq!(form.col_indices, vec![0, 0, 1]);
+        assert_eq!(form.values, vec![1.0, 1.0, -1.0]);
         assert_eq!(form.b, vec![vec![5.0, 0.0]]);
 
         // A row with two different bounds cannot be written as `<=` or `=`.

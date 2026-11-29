@@ -387,6 +387,28 @@ where
         self.col_edge_map.col_for_edge(edge_index)
     }
 
+    /// The rows whose coefficients may be changed by [`Self::update`].
+    #[allow(dead_code)]
+    pub fn rows_with_variable_coefficients(&self) -> Vec<usize> {
+        let factor_rows = self
+            .agg_node_factor_constraint_row_ids
+            .iter()
+            .flat_map(|agg_node_row| agg_node_row.row_indices.iter().flatten());
+        let binary_rows = self
+            .node_constraints_row_ids
+            .iter()
+            .filter(|row| !matches!(row.row_type, NodeRowType::Continuous))
+            .map(|row| &row.row_id);
+
+        let mut rows: Vec<usize> = factor_rows
+            .chain(binary_rows)
+            .map(|row| row.to_usize().unwrap())
+            .collect();
+        rows.sort_unstable();
+        rows.dedup();
+        rows
+    }
+
     #[allow(dead_code)]
     pub fn coefficients_to_update(&self) -> &[(I, I, f64)] {
         &self.builder.coefficients_to_update

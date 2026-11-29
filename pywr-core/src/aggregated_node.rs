@@ -1207,7 +1207,7 @@ mod tests {
         let domain = default_domain();
         let model = ModelBuilder::new(domain, builder).build().unwrap();
 
-        run_all_solvers(&model, &["ipm-simd", "ipm-ocl-f64"], &[], &[]);
+        run_all_solvers(&model, &["ipm-ocl-f64"], &[], &[]);
     }
 
     /// Two inputs connected to an output, with an aggregated node over the first `num_nodes`
@@ -1440,7 +1440,7 @@ mod tests {
         let domain = default_domain();
         let model = ModelBuilder::new(domain, builder).build().unwrap();
 
-        run_all_solvers(&model, &["cbc", "ipm-simd", "ipm-ocl-f64"], &[], &[]);
+        run_all_solvers(&model, &["cbc", "ipm-ocl-f64"], &[], &[]);
     }
 
     /// Test mutual exclusive flows

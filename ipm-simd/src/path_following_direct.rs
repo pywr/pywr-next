@@ -906,16 +906,7 @@ pub fn normal_eqn_step<T: Lanes>(
     let alpha_d = step_length(dual_limit, one);
 
     // The centring parameter is chosen from how far the affine step would reduce the gap.
-    let mut gap_affine = zero;
-    for col in 0..num_cols {
-        gap_affine += (vars.x[col] + alpha_p * affine.x[col]) * (vars.z[col] + alpha_d * affine.z[col]);
-    }
-    for row in 0..num_rows {
-        let s_u = vars.w[row] + alpha_p * affine.w[row];
-        let s_l = vars.t[row] + alpha_p * affine.t[row];
-        gap_affine += rows.has_upper[row] * s_u * (vars.v[row] + alpha_d * affine.v[row])
-            + rows.has_lower[row] * s_l * (vars.q[row] + alpha_d * affine.q[row]);
-    }
+    let gap_affine = complementarity_after(&rows, &vars, &affine, alpha_p, alpha_d);
     // The gap can underflow to zero in a lane that cannot be solved; avoid dividing by it.
     let ratio = gap_affine / gap.max(T::splat(f64::MIN_POSITIVE));
     let sigma_mu = (ratio * ratio * ratio).min(one) * mu;
@@ -979,6 +970,23 @@ pub fn normal_eqn_step<T: Lanes>(
         alpha_d = use_safe.select_le(zero, alpha_d, safe_d);
     }
 
+    // Separate primal and dual steps usually go further, but they move off the linearisation the
+    // direction was found from, and can increase the gap. That happens when the duals are not
+    // unique, as with two rows on the same flow: one dual step then moves the duals a long way
+    // along the directions that leave the dual residual unchanged. Where separate steps would
+    // increase the gap, both take the shorter step instead.
+    let gap_after = complementarity_after(&rows, &vars, &delta, alpha_p, alpha_d);
+    let common = alpha_p.min(alpha_d);
+    let increases = T::from_fn(|lane| {
+        if gap_after.lane(lane) > gap.lane(lane) {
+            1.0
+        } else {
+            0.0
+        }
+    });
+    let alpha_p = increases.select_le(zero, alpha_p, common);
+    let alpha_d = increases.select_le(zero, alpha_d, common);
+
     if stopped != 0 {
         // A lane that has stopped takes no step. Its direction may not be finite, so a step of
         // zero length is not enough on its own: zero times infinity is NaN.
@@ -1003,6 +1011,22 @@ pub fn normal_eqn_step<T: Lanes>(
     }
 
     outcomes
+}
+
+/// The sum of the complementarity products after a primal step of `alpha_p` and a dual step of
+/// `alpha_d` along `dir`.
+fn complementarity_after<T: Lanes>(rows: &Rows<T>, vars: &Vars<T>, dir: &Vars<T>, alpha_p: T, alpha_d: T) -> T {
+    let mut gap = T::splat(0.0);
+    for col in 0..vars.x.len() {
+        gap += (vars.x[col] + alpha_p * dir.x[col]) * (vars.z[col] + alpha_d * dir.z[col]);
+    }
+    for row in 0..vars.w.len() {
+        let s_u = vars.w[row] + alpha_p * dir.w[row];
+        let s_l = vars.t[row] + alpha_p * dir.t[row];
+        gap += rows.has_upper[row] * s_u * (vars.v[row] + alpha_d * dir.v[row])
+            + rows.has_lower[row] * s_l * (vars.q[row] + alpha_d * dir.q[row]);
+    }
+    gap
 }
 
 /// The length of a step that goes `fraction` of the way to the boundary, or the whole step if

@@ -44,9 +44,9 @@ fn new_solver(
         program,
         batch.num_rows,
         batch.num_cols,
-        batch.row_offsets.clone(),
-        batch.col_indices.clone(),
-        batch.values.clone(),
+        form.row_offsets.clone(),
+        form.col_indices.clone(),
+        form.values.clone(),
         form.num_inequality_constraints as u32,
         num_lps as u32,
     )

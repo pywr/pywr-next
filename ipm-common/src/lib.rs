@@ -1,6 +1,8 @@
 mod lp_batch;
+mod ordering;
 
 pub use lp_batch::{InequalityForm, LpBatch, LpBatchError};
+pub use ordering::minimum_degree_order;
 use nalgebra_sparse::csr::CsrMatrix;
 use std::cmp::Ordering;
 

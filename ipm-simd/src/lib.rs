@@ -66,6 +66,8 @@ pub struct Solution<'a, T> {
 pub struct PathFollowingDirectSolver<T> {
     a: Matrix<T>,
     at: Matrix<T>,
+    /// The position in `at` of each entry of `a`.
+    at_map: Vec<usize>,
     factor: FactorIndices,
     l_data: Vec<T>,
     rows: RowData<T>,
@@ -85,6 +87,9 @@ pub type PathFollowingDirectScalarSolver = PathFollowingDirectSolver<f64>;
 
 impl<T: Lanes> PathFollowingDirectSolver<T> {
     /// Create a solver for the constraint matrix given in compressed sparse row form.
+    ///
+    /// The values are the same in every lane; use [`Self::set_matrix_values`] to give each lane
+    /// its own.
     pub fn from_data(
         num_rows: usize,
         num_cols: usize,
@@ -94,14 +99,17 @@ impl<T: Lanes> PathFollowingDirectSolver<T> {
     ) -> Self {
         let a = CsrMatrix::try_from_csr_data(num_rows, num_cols, row_offsets, col_indices, values)
             .expect("Failed to create matrix from given data");
-        let at = a.transpose();
 
         let normal_indices = SparseNormalCholeskyIndices::from_matrix(&a);
         let l_data = vec![T::splat(0.0); normal_indices.lindices.len()];
 
+        let a = Matrix::from_sparse_matrix(&a);
+        let (at, at_map) = a.transpose(num_cols);
+
         Self {
-            a: Matrix::from_sparse_matrix(&a),
-            at: Matrix::from_sparse_matrix(&at),
+            a,
+            at,
+            at_map,
             factor: FactorIndices::from_indices(&normal_indices),
             l_data,
             rows: RowData::new(num_rows),
@@ -111,6 +119,22 @@ impl<T: Lanes> PathFollowingDirectSolver<T> {
             work: WorkData::new(num_rows, num_cols),
             progress: Progress::new(num_cols),
             status: vec![LpStatus::default(); T::LANES],
+        }
+    }
+
+    /// Set the values of the constraint matrix's entries, which may differ between lanes.
+    ///
+    /// The entries are in the order they were given to [`Self::from_data`]; which entries there
+    /// are cannot change. An entry may be zero.
+    pub fn set_matrix_values(&mut self, values: &[T]) {
+        assert_eq!(
+            values.len(),
+            self.a.data.len(),
+            "One value is needed for each entry of the matrix."
+        );
+        for (index, &value) in values.iter().enumerate() {
+            self.a.data[index] = value;
+            self.at.data[self.at_map[index]] = value;
         }
     }
 

@@ -23,6 +23,43 @@ impl<T: Lanes> Matrix<T> {
         }
     }
 
+    /// The transpose of this matrix, and the position in the transpose of each of this matrix's
+    /// entries.
+    pub fn transpose(&self, num_cols: usize) -> (Self, Vec<usize>) {
+        // Count the entries in each column, which become the rows of the transpose.
+        let mut indptr = vec![0usize; num_cols + 1];
+        for &col in &self.indices {
+            indptr[col + 1] += 1;
+        }
+        for col in 0..num_cols {
+            indptr[col + 1] += indptr[col];
+        }
+
+        // Place each entry; rows are visited in order, so each row of the transpose is sorted.
+        let mut next = indptr.clone();
+        let mut indices = vec![0usize; self.indices.len()];
+        let mut data = vec![T::splat(0.0); self.data.len()];
+        let mut map = vec![0usize; self.indices.len()];
+        for row in 0..self.size {
+            for index in self.indptr[row]..self.indptr[row + 1] {
+                let col = self.indices[index];
+                let position = next[col];
+                next[col] += 1;
+                indices[position] = row;
+                data[position] = self.data[index];
+                map[index] = position;
+            }
+        }
+
+        let transpose = Self {
+            indptr,
+            indices,
+            data,
+            size: num_cols,
+        };
+        (transpose, map)
+    }
+
     /// The product of one row with `x`.
     #[inline]
     pub fn row_dot(&self, row: usize, x: &[T]) -> T {

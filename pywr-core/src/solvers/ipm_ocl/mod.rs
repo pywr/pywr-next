@@ -8,7 +8,7 @@ use crate::solvers::ipm_status::record_lp_status;
 use crate::solvers::{
     MultiStateSolver, MultiStateSolverConfig, SolverFeatures, SolverSetupError, SolverSolveError, SolverTimings,
 };
-use crate::state::State;
+use crate::state::{ConstParameterValues, State};
 use crate::timestep::Timestep;
 use ipm_ocl::{GetClProgram, PathFollowingDirectClSolver};
 use rayon::iter::IndexedParallelIterator;
@@ -612,7 +612,9 @@ impl MultiStateSolverConfig for ClIpmF32Settings {
         &[]
     }
 
-    fn setup(&self, network: &Network, num_scenarios: usize) -> Result<Box<Self::Solver>, SolverSetupError> {
+    fn setup(&self, network: &Network, values: &[ConstParameterValues]) -> Result<Box<Self::Solver>, SolverSetupError> {
+        // This solver builds its program without constant parameter values.
+        let num_scenarios = values.len();
         let platform = ocl::Platform::default();
         let device = ocl::Device::first(platform).expect("Failed to get OpenCL device.");
         let context = ocl::Context::builder()
@@ -708,6 +710,7 @@ impl MultiStateSolver for ClIpmF32Solver {
                         let flow = solution.x[col * num_states + i];
                         network_state.add_flow(edge, timestep, flow as f64)?;
                     }
+                    state.complete(network, timestep)?;
                 }
                 timings.save_solution += start_save_solution.elapsed();
 
@@ -736,7 +739,9 @@ impl MultiStateSolverConfig for ClIpmF64Settings {
         &[]
     }
 
-    fn setup(&self, network: &Network, num_scenarios: usize) -> Result<Box<Self::Solver>, SolverSetupError> {
+    fn setup(&self, network: &Network, values: &[ConstParameterValues]) -> Result<Box<Self::Solver>, SolverSetupError> {
+        // This solver builds its program without constant parameter values.
+        let num_scenarios = values.len();
         let platform = ocl::Platform::default();
         let device = ocl::Device::first(platform).expect("Failed to get OpenCL device.");
         let context = ocl::Context::builder()
@@ -835,6 +840,7 @@ impl MultiStateSolver for ClIpmF64Solver {
                         let flow = solution.x[col * num_states + i];
                         network_state.add_flow(edge, timestep, flow)?;
                     }
+                    state.complete(network, timestep)?;
                 }
                 timings.save_solution += start_save_solution.elapsed();
 

@@ -283,7 +283,7 @@ impl Model {
             .map_err(|source| ModelSetupError::RecorderSetupError(Box::new(source)))?;
         let solvers = self
             .network
-            .setup_multi_scenario_solver(scenario_indices, solver_config)
+            .setup_multi_scenario_solver(scenario_indices, &state, solver_config)
             .map_err(|source| ModelSetupError::SolverSetupError(Box::new(source)))?;
 
         Ok(ModelState {
