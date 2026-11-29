@@ -9,12 +9,12 @@ use crate::solvers::{
 };
 use crate::state::{ConstParameterValues, State};
 use crate::timestep::Timestep;
-use ipm_common::minimum_degree_order;
-use ipm_simd::{INFINITE_BOUND, PathFollowingDirectSimdSolver, Tolerances};
+use ipm_simd::{INFINITE_BOUND, MatrixStructure, PathFollowingDirectSimdSolver, Tolerances};
 use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 use rayon::prelude::ParallelSliceMut;
 pub use settings::{SimdIpmSolverSettings, SimdIpmSolverSettingsBuilder};
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 use wide::f64x4;
 
 /// The number of scenarios solved together.
@@ -37,10 +37,6 @@ const LANES: usize = 4;
 /// non-negative is dropped when the bounds are copied (see [`Chunk::update`]). Every node row has
 /// such a bound unless the node has a minimum flow. It is also degenerate: where the flow is
 /// zero, the row's bound and the columns' bounds hold it there together.
-///
-/// The kernel's rows are in the minimum degree order, which keeps the Cholesky factor of the
-/// normal matrix sparse. The kernel factorises the rows in the order it is given them, and the
-/// order of the builder's rows can give several times the fill.
 struct Selection {
     /// For each row of the kernel's program, the rows of the built program it takes its bounds
     /// from.
@@ -105,25 +101,13 @@ impl Selection {
             row_offsets.push(col_indices.len());
         }
 
-        // Put the rows in the minimum degree order.
-        let order = minimum_degree_order(rows.len(), &row_offsets, &col_indices);
-        let mut ordered = Self {
-            rows: Vec::with_capacity(rows.len()),
-            non_negative: Vec::with_capacity(rows.len()),
-            entries: Vec::with_capacity(entries.len()),
-            row_offsets: vec![0],
-            col_indices: Vec::with_capacity(col_indices.len()),
-        };
-        for k in order {
-            ordered.rows.push(std::mem::take(&mut rows[k]));
-            ordered.non_negative.push(non_negative[k]);
-            for index in row_offsets[k]..row_offsets[k + 1] {
-                ordered.entries.push(entries[index]);
-                ordered.col_indices.push(col_indices[index]);
-            }
-            ordered.row_offsets.push(ordered.col_indices.len());
+        Self {
+            rows,
+            non_negative,
+            entries,
+            row_offsets,
+            col_indices,
         }
-        ordered
     }
 }
 
@@ -276,18 +260,19 @@ impl MultiStateSolverConfig for SimdIpmSolverSettings {
         let selection = Selection::new(&built.iter().collect::<Vec<_>>());
         let num_rows = selection.rows.len();
         let num_cols = first.num_cols();
+        // The structure is the same for every chunk, so it is found once and shared.
+        let structure = Arc::new(MatrixStructure::new(
+            num_rows,
+            num_cols,
+            &selection.row_offsets,
+            &selection.col_indices,
+        ));
 
         let mut chunks = Vec::with_capacity(values.len().div_ceil(LANES));
         let mut built = built.into_iter().peekable();
         while built.peek().is_some() {
             let chunk_built: Vec<_> = built.by_ref().take(LANES).collect();
-            let ipm = PathFollowingDirectSimdSolver::from_data(
-                num_rows,
-                num_cols,
-                selection.row_offsets.clone(),
-                selection.col_indices.clone(),
-                vec![0.0; selection.entries.len()],
-            );
+            let ipm = PathFollowingDirectSimdSolver::new(structure.clone());
 
             let mut chunk = Chunk {
                 built: chunk_built,

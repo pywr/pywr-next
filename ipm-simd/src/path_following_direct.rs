@@ -37,7 +37,7 @@
 use crate::Tolerances;
 use crate::common::{Matrix, matrix_vector_product};
 use crate::lanes::Lanes;
-use ipm_common::{LpOutcome, SparseNormalCholeskyIndices};
+use ipm_common::{CholeskyPattern, LpOutcome};
 
 /// A bound at least this large in magnitude is treated as no bound at all.
 pub const INFINITE_BOUND: f64 = 1e20;
@@ -84,72 +84,6 @@ const SKIPPED_PIVOT: f64 = 1e128;
 /// the row's `dy` at zero and to leave the other rows undisturbed.
 const FREE_ROW_DIAGONAL: f64 = 1e100;
 
-pub struct ANormIndices {
-    indptr: Vec<usize>,
-    indptr_i: Vec<usize>,
-    indptr_j: Vec<usize>,
-    indices: Vec<usize>,
-}
-
-impl ANormIndices {
-    pub fn from_indices(indices: &SparseNormalCholeskyIndices) -> Self {
-        Self {
-            indptr: indices.anorm_indptr.iter().map(|&i| i as usize).collect(),
-            indptr_i: indices.anorm_indptr_i.iter().map(|&i| i as usize).collect(),
-            indptr_j: indices.anorm_indptr_j.iter().map(|&i| i as usize).collect(),
-            indices: indices.anorm_indices.iter().map(|&i| i as usize).collect(),
-        }
-    }
-}
-
-pub struct LDecompositionIndices {
-    indptr: Vec<usize>,
-    indptr_i: Vec<usize>,
-    indptr_j: Vec<usize>,
-}
-
-impl LDecompositionIndices {
-    pub fn from_indices(indices: &SparseNormalCholeskyIndices) -> Self {
-        Self {
-            indptr: indices.ldecomp_indptr.iter().map(|&i| i as usize).collect(),
-            indptr_i: indices.ldecomp_indptr_i.iter().map(|&i| i as usize).collect(),
-            indptr_j: indices.ldecomp_indptr_j.iter().map(|&i| i as usize).collect(),
-        }
-    }
-}
-
-pub struct LIndices {
-    indptr: Vec<usize>,
-    diag_indptr: Vec<usize>,
-    indices: Vec<usize>,
-}
-
-impl LIndices {
-    pub fn from_indices(indices: &SparseNormalCholeskyIndices) -> Self {
-        Self {
-            indptr: indices.lindptr.iter().map(|&i| i as usize).collect(),
-            diag_indptr: indices.ldiag_indptr.iter().map(|&i| i as usize).collect(),
-            indices: indices.lindices.iter().map(|&i| i as usize).collect(),
-        }
-    }
-}
-
-pub struct LTIndices {
-    indptr: Vec<usize>,
-    indices: Vec<usize>,
-    map: Vec<usize>,
-}
-
-impl LTIndices {
-    pub fn from_indices(indices: &SparseNormalCholeskyIndices) -> Self {
-        Self {
-            indptr: indices.ltindptr.iter().map(|&i| i as usize).collect(),
-            indices: indices.ltindices.iter().map(|&i| i as usize).collect(),
-            map: indices.ltmap.iter().map(|&i| i as usize).collect(),
-        }
-    }
-}
-
 /// The kind of each row in each lane, for one solve.
 ///
 /// The indicators are one where they apply and zero where they do not.
@@ -184,15 +118,16 @@ impl<T: Lanes> RowData<T> {
         }
     }
 
-    /// Classify every row from its bounds.
+    /// Classify every row from its bounds. The bounds of the row at each position are at the
+    /// index `order` gives for it.
     ///
     /// A row whose lower bound is not below its upper bound is an equality at the upper bound.
-    pub fn set_bounds(&mut self, lower: &[T], upper: &[T], num_cols: usize) {
+    pub fn set_bounds(&mut self, lower: &[T], upper: &[T], order: &[usize], num_cols: usize) {
         assert!(T::LANES <= MAX_LANES);
         let mut num_pairs = [num_cols as f64; MAX_LANES];
 
         for row in 0..self.b.len() {
-            let (lower, upper) = (lower[row], upper[row]);
+            let (lower, upper) = (lower[order[row]], upper[order[row]]);
 
             let mut kinds = [RowKind::Free; MAX_LANES];
             for (lane, kind) in kinds.iter_mut().enumerate().take(T::LANES) {
@@ -320,6 +255,8 @@ pub struct WorkData<T> {
     inv_su: Vec<T>,
     /// `1/t` where the row has a lower bound, otherwise zero.
     inv_sl: Vec<T>,
+    /// The dense work vector of the Cholesky factorisation; zero between factorisations.
+    pub gather: Vec<T>,
     /// `1/v` where the row has an upper bound, otherwise zero.
     inv_v: Vec<T>,
     /// `1/q` where the row has a lower bound, otherwise zero.
@@ -350,6 +287,7 @@ impl<T: Lanes> WorkData<T> {
             h: rows(),
             inv_su: rows(),
             inv_sl: rows(),
+            gather: rows(),
             inv_v: rows(),
             inv_q: rows(),
             rv: rows(),
@@ -389,7 +327,11 @@ impl<T: Lanes> Progress<T> {
     }
 }
 
-/// Compute the Cholesky decomposition of the normal matrix `A D A^T + diag`.
+/// Compute the Cholesky factor `L` of the normal matrix `A D A^T + diag`, by columns.
+///
+/// This is the up-looking method: each row of `L` is found in turn from the rows before it.
+/// The row of the normal matrix is gathered into the dense work vector `x`, then reduced by the
+/// columns of `L` found so far, each of which holds the entries of the rows before this one.
 ///
 /// The normal matrix becomes singular to working precision when a row comes to depend on the
 /// rows before it. This is usual near a solution where two rows limit the same flow. The pivot
@@ -402,117 +344,81 @@ impl<T: Lanes> Progress<T> {
 #[allow(clippy::too_many_arguments)]
 pub fn normal_matrix_cholesky_decomposition<T: Lanes>(
     a: &Matrix<T>,
-    a_norm_ptr: &ANormIndices,
-    l_decomp_ptr: &LDecompositionIndices,
+    at: &Matrix<T>,
+    pattern: &CholeskyPattern,
     d: &[T],
     diag: &[T],
-    l_ptr: &LIndices,
+    x: &mut [T],
     l_data: &mut [T],
 ) {
-    let mut l_entry = 0;
-    for row in 0..a.size {
-        let row_ind_start = l_ptr.indptr[row];
-        let row_ind_end = l_ptr.indptr[row + 1];
+    let zero = T::splat(0.0);
 
-        // Iterate the columns of L
-        for row_ind in row_ind_start..row_ind_end {
-            let col = l_ptr.indices[row_ind];
-
-            // Compute the normal equation element AAT[i, j]
-            let mut val = if row == col { diag[row] } else { T::splat(0.0) };
-
-            let ind_start = a_norm_ptr.indptr[l_entry];
-            let ind_end = a_norm_ptr.indptr[l_entry + 1];
-
-            for ind in ind_start..ind_end {
-                let xind = a_norm_ptr.indices[ind];
-                val += a.data[a_norm_ptr.indptr_i[ind]] * a.data[a_norm_ptr.indptr_j[ind]] * d[xind];
+    for k in 0..a.size {
+        // Gather row `k` of `A D A^T`, up to the diagonal, into `x`.
+        for index in a.indptr[k]..a.indptr[k + 1] {
+            let col = a.indices[index];
+            let scaled = a.data[index] * d[col];
+            for position in at.indptr[col]..at.indptr[col + 1] {
+                let j = at.indices[position];
+                if j > k {
+                    break;
+                }
+                x[j] += scaled * at.data[position];
             }
-            // Now remove the previous L entries
-            let ind_start = l_decomp_ptr.indptr[l_entry];
-            let ind_end = l_decomp_ptr.indptr[l_entry + 1];
-
-            for ind in ind_start..ind_end {
-                val -= l_data[l_decomp_ptr.indptr_i[ind]] * l_data[l_decomp_ptr.indptr_j[ind]];
-            }
-
-            if row == col {
-                let magnitude = val.abs();
-                val = magnitude
-                    .select_le(T::splat(0.0), T::splat(SKIPPED_PIVOT), magnitude)
-                    .sqrt();
-            } else {
-                val = val / l_data[l_ptr.diag_indptr[col]];
-            }
-            l_data[l_entry] = val;
-            l_entry += 1;
         }
+        let mut pivot = x[k] + diag[k];
+        x[k] = zero;
+
+        // Each entry `L[k, j]` in turn, with `j` increasing: its value is the gathered entry,
+        // less the products already subtracted, divided by the pivot of column `j`. It then
+        // reduces the later entries of row `k` through column `j`.
+        let row_start = pattern.row_offsets[k];
+        let row_end = pattern.row_offsets[k + 1] - 1;
+        for entry in row_start..row_end {
+            let j = pattern.row_cols[entry];
+            let position = pattern.row_to_col[entry];
+            let column_start = pattern.col_offsets[j];
+
+            let value = x[j] / l_data[column_start];
+            x[j] = zero;
+            // The entries of column `j` before this one are in the rows between `j` and `k`.
+            for p in column_start + 1..position {
+                let i = pattern.col_rows[p];
+                x[i] -= l_data[p] * value;
+            }
+            l_data[position] = value;
+            pivot -= value * value;
+        }
+
+        let magnitude = pivot.abs();
+        l_data[pattern.col_offsets[k]] = magnitude.select_le(zero, T::splat(SKIPPED_PIVOT), magnitude).sqrt();
     }
 }
 
-///  Solve a system Ax = b for x given the decomposition of A as L.
-///
-/// L is a lower triangular matrix. Entries are stored such that the lth
-/// entry of L is the i(i + 1)/2 + j entry in dense i, j  coordinates.
-///
-pub fn cholesky_solve<T: Lanes>(
-    a_size: usize,
-    l_ptr: &LIndices,
-    lt_ptr: &LTIndices,
-    l_data: &[T],
-    b: &[T],
-    x: &mut [T],
-) {
-    // Forward substitution
-    for i in 0..a_size {
-        x[i] = b[i];
+/// Solve `L L^T x = b` for `x`, given `L` by columns.
+pub fn cholesky_solve<T: Lanes>(pattern: &CholeskyPattern, l_data: &[T], b: &[T], x: &mut [T]) {
+    let n = pattern.col_offsets.len() - 1;
+    x[..n].copy_from_slice(&b[..n]);
 
-        let mut jk = l_ptr.indptr[i];
-        let mut j = l_ptr.indices[jk];
-
-        while j < i {
-            let xj = x[j];
-            x[i] -= xj * l_data[jk];
-            jk += 1;
-            j = l_ptr.indices[jk];
+    // Forward substitution with `L`.
+    for j in 0..n {
+        let start = pattern.col_offsets[j];
+        let xj = x[j] / l_data[start];
+        x[j] = xj;
+        for p in start + 1..pattern.col_offsets[j + 1] {
+            let i = pattern.col_rows[p];
+            x[i] -= l_data[p] * xj;
         }
-        // jk should now point to the (i, i) entry.
-        x[i] = x[i] / l_data[jk];
     }
 
-    // Backward substitution
-    for i in (0..a_size).rev() {
-        let mut jk = lt_ptr.indptr[i] + 1;
-        let jkk = lt_ptr.indptr[i + 1];
-
-        while jk < jkk {
-            let j = lt_ptr.indices[jk];
-            let xj = x[j];
-            x[i] -= xj * l_data[lt_ptr.map[jk]];
-            jk += 1;
+    // Backward substitution with `L^T`, whose rows are the columns of `L`.
+    for j in (0..n).rev() {
+        let start = pattern.col_offsets[j];
+        let mut xj = x[j];
+        for p in start + 1..pattern.col_offsets[j + 1] {
+            xj -= l_data[p] * x[pattern.col_rows[p]];
         }
-
-        jk = l_ptr.indptr[i + 1] - 1;
-        x[i] = x[i] / l_data[jk];
-    }
-}
-
-/// The indices of the sparse Cholesky factor of the normal matrix.
-pub struct FactorIndices {
-    pub a_norm: ANormIndices,
-    pub l_decomp: LDecompositionIndices,
-    pub l: LIndices,
-    pub lt: LTIndices,
-}
-
-impl FactorIndices {
-    pub fn from_indices(indices: &SparseNormalCholeskyIndices) -> Self {
-        Self {
-            a_norm: ANormIndices::from_indices(indices),
-            l_decomp: LDecompositionIndices::from_indices(indices),
-            l: LIndices::from_indices(indices),
-            lt: LTIndices::from_indices(indices),
-        }
+        x[j] = xj / l_data[start];
     }
 }
 
@@ -577,7 +483,7 @@ impl<'a, T> Rows<'a, T> {
 fn solve_direction<T: Lanes>(
     a: &Matrix<T>,
     at: &Matrix<T>,
-    factor: &FactorIndices,
+    factor: &CholeskyPattern,
     l_data: &[T],
     rows: &Rows<T>,
     vars: &Vars<T>,
@@ -617,7 +523,7 @@ fn solve_direction<T: Lanes>(
         rhs[row] = (a.row_dot(row, tmp) + e[row] * h[row] - rp[row]) * (one - rows.free[row]);
     }
 
-    cholesky_solve(num_rows, &factor.l, &factor.lt, l_data, rhs, dir.y);
+    cholesky_solve(factor, l_data, rhs, dir.y);
 
     // The other directions follow from `dy`:
     //     dx = D (g - A^T dy)
@@ -666,7 +572,7 @@ fn solve_direction<T: Lanes>(
 pub fn normal_eqn_step<T: Lanes>(
     a: &Matrix<T>,  // Sparse A matrix
     at: &Matrix<T>, // Sparse transpose of A matrix
-    factor: &FactorIndices,
+    factor: &CholeskyPattern,
     l_data: &mut [T],
     rows: &RowData<T>,
     path: &mut PathData<T>,
@@ -885,11 +791,11 @@ pub fn normal_eqn_step<T: Lanes>(
     }
     normal_matrix_cholesky_decomposition(
         a,
-        &factor.a_norm,
-        &factor.l_decomp,
+        at,
+        factor,
         &work.d[..num_cols],
         &work.diag[..num_rows],
-        &factor.l,
+        &mut work.gather[..num_rows],
         l_data,
     );
 

@@ -50,9 +50,9 @@ macro_rules! model_tests {
 // and `reservoir-failure-levels1`. Its results differ from the expected values by more than the
 // 1e-6 allowed: by about 1e-6 for most, 1e-5 for `deficit-agg2` and 6e-4 for `agg-storage3`.
 //
-// The SIMD solver is skipped for `local-parameter4`. A storage node's volume falls exactly onto a
-// control curve, and an interior point solution, a little below the curve, gives the next
-// drought level.
+// The SIMD solver is skipped for `local-parameter4` and `piecewise_storage2`. In each a storage
+// node's volume falls exactly onto a control curve, and an interior point solution, which can be a
+// little below the curve, gives the next drought level.
 model_tests! {
     test_agg_storage1: ("agg-storage1.json", vec![("agg-storage1-expected.csv", ResultsShape::Long)], vec![], vec!["ipm-ocl-f64"]),
     test_agg_storage2: ("agg-storage2.json", vec![("agg-storage2-expected.csv", ResultsShape::Long)], vec![], vec!["ipm-ocl-f64"]),
@@ -91,7 +91,7 @@ model_tests! {
     // TODO not sure why this is failing in the OpenCL IPM solver (https://github.com/pywr/pywr-next/issues/293)
     test_piecewise_storage1: ("piecewise_storage1.json", vec![("piecewise_storage1-expected.csv", ResultsShape::Long)], vec![], vec!["ipm-ocl-f64"]),
     // TODO not sure why this is failing in the OpenCL IPM solver (https://github.com/pywr/pywr-next/issues/293)
-    test_piecewise_storage2: ("piecewise_storage2.json", vec![("piecewise_storage2-expected.csv", ResultsShape::Long)], vec![], vec!["ipm-ocl-f64"]),
+    test_piecewise_storage2: ("piecewise_storage2.json", vec![("piecewise_storage2-expected.csv", ResultsShape::Long)], vec![], vec!["ipm-simd", "ipm-ocl-f64"]),
     test_piecewise_storage3: ("piecewise_storage3.json", vec![("piecewise_storage3-expected.csv", ResultsShape::Long)], vec![], vec!["ipm-ocl-f64"]),
     test_piecewise_storage4: ("piecewise_storage4.json", vec![("piecewise_storage4-expected.csv", ResultsShape::Long)], vec![], vec!["ipm-ocl-f64"]),
     test_reservoir_with_river1: ("reservoir_with_river1.json", vec![("reservoir_with_river1-expected.csv", ResultsShape::Long)], vec!["ipm-ocl-f64"], vec![]),

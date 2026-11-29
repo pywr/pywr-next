@@ -5,15 +5,16 @@
 mod common;
 mod lanes;
 mod path_following_direct;
+mod structure;
 
 use common::Matrix;
-use ipm_common::SparseNormalCholeskyIndices;
 pub use ipm_common::{LpBatch, LpOutcome, LpStatus};
 pub use lanes::Lanes;
-use nalgebra_sparse::CsrMatrix;
 pub use path_following_direct::INFINITE_BOUND;
-use path_following_direct::{FactorIndices, PathData, Progress, RowData, WorkData, normal_eqn_init, normal_eqn_step};
+use path_following_direct::{PathData, Progress, RowData, WorkData, normal_eqn_init, normal_eqn_step};
 use std::num::NonZeroUsize;
+use std::sync::Arc;
+pub use structure::MatrixStructure;
 use wide::f64x4;
 
 /// The tolerances a solution must meet.
@@ -64,11 +65,10 @@ pub struct Solution<'a, T> {
 /// each solve, and may differ between lanes. A bound of [`INFINITE_BOUND`] or more in magnitude
 /// is no bound, and a row with equal bounds is an equality.
 pub struct PathFollowingDirectSolver<T> {
+    structure: Arc<MatrixStructure>,
+    /// The constraint matrix, with its rows in the order they are factorised.
     a: Matrix<T>,
     at: Matrix<T>,
-    /// The position in `at` of each entry of `a`.
-    at_map: Vec<usize>,
-    factor: FactorIndices,
     l_data: Vec<T>,
     rows: RowData<T>,
     path: PathData<T>,
@@ -86,32 +86,16 @@ pub type PathFollowingDirectSimdSolver = PathFollowingDirectSolver<f64x4>;
 pub type PathFollowingDirectScalarSolver = PathFollowingDirectSolver<f64>;
 
 impl<T: Lanes> PathFollowingDirectSolver<T> {
-    /// Create a solver for the constraint matrix given in compressed sparse row form.
-    ///
-    /// The values are the same in every lane; use [`Self::set_matrix_values`] to give each lane
-    /// its own.
-    pub fn from_data(
-        num_rows: usize,
-        num_cols: usize,
-        row_offsets: Vec<usize>,
-        col_indices: Vec<usize>,
-        values: Vec<f64>,
-    ) -> Self {
-        let a = CsrMatrix::try_from_csr_data(num_rows, num_cols, row_offsets, col_indices, values)
-            .expect("Failed to create matrix from given data");
-
-        let normal_indices = SparseNormalCholeskyIndices::from_matrix(&a);
-        let l_data = vec![T::splat(0.0); normal_indices.lindices.len()];
-
-        let a = Matrix::from_sparse_matrix(&a);
-        let (at, at_map) = a.transpose(num_cols);
+    /// Create a solver for matrices with the given structure. Every value of the matrix is zero
+    /// until [`Self::set_matrix_values`] is called.
+    pub fn new(structure: Arc<MatrixStructure>) -> Self {
+        let num_rows = structure.num_rows();
+        let num_cols = structure.num_cols();
 
         Self {
-            a,
-            at,
-            at_map,
-            factor: FactorIndices::from_indices(&normal_indices),
-            l_data,
+            a: Matrix::from_pattern(structure.a_indptr.clone(), structure.a_indices.clone()),
+            at: Matrix::from_pattern(structure.at_indptr.clone(), structure.at_indices.clone()),
+            l_data: vec![T::splat(0.0); structure.factor_len()],
             rows: RowData::new(num_rows),
             path: PathData::new(num_rows, num_cols),
             affine_path: PathData::new(num_rows, num_cols),
@@ -119,22 +103,48 @@ impl<T: Lanes> PathFollowingDirectSolver<T> {
             work: WorkData::new(num_rows, num_cols),
             progress: Progress::new(num_cols),
             status: vec![LpStatus::default(); T::LANES],
+            structure,
         }
+    }
+
+    /// Create a solver for the constraint matrix given in compressed sparse row form, with the
+    /// same values in every lane.
+    ///
+    /// This finds the matrix's structure. To set up several solvers for matrices with the same
+    /// entries, find it once with [`MatrixStructure::new`] and give it to [`Self::new`].
+    pub fn from_data(
+        num_rows: usize,
+        num_cols: usize,
+        row_offsets: Vec<usize>,
+        col_indices: Vec<usize>,
+        values: Vec<f64>,
+    ) -> Self {
+        let structure = MatrixStructure::new(num_rows, num_cols, &row_offsets, &col_indices);
+        let mut solver = Self::new(Arc::new(structure));
+        let values: Vec<T> = values.iter().map(|&v| T::splat(v)).collect();
+        solver.set_matrix_values(&values);
+        solver
+    }
+
+    /// The structure of the solver's matrix.
+    pub fn structure(&self) -> &Arc<MatrixStructure> {
+        &self.structure
     }
 
     /// Set the values of the constraint matrix's entries, which may differ between lanes.
     ///
-    /// The entries are in the order they were given to [`Self::from_data`]; which entries there
-    /// are cannot change. An entry may be zero.
+    /// The entries are in the order of the pattern the structure was found from. An entry may be
+    /// zero.
     pub fn set_matrix_values(&mut self, values: &[T]) {
         assert_eq!(
             values.len(),
-            self.a.data.len(),
+            self.structure.num_entries(),
             "One value is needed for each entry of the matrix."
         );
         for (index, &value) in values.iter().enumerate() {
-            self.a.data[index] = value;
-            self.at.data[self.at_map[index]] = value;
+            let position = self.structure.entry_order[index];
+            self.a.data[position] = value;
+            self.at.data[self.structure.at_map[position]] = value;
         }
     }
 
@@ -162,7 +172,8 @@ impl<T: Lanes> PathFollowingDirectSolver<T> {
             "One objective coefficient is needed for each column."
         );
 
-        self.rows.set_bounds(row_lower, row_upper, self.at.size);
+        self.rows
+            .set_bounds(row_lower, row_upper, &self.structure.row_order, self.at.size);
         normal_eqn_init(&self.rows, c, &mut self.path);
         self.progress.reset();
 
@@ -178,7 +189,7 @@ impl<T: Lanes> PathFollowingDirectSolver<T> {
             let outcomes = normal_eqn_step(
                 &self.a,
                 &self.at,
-                &self.factor,
+                &self.structure.factor,
                 &mut self.l_data,
                 &self.rows,
                 &mut self.path,
@@ -219,11 +230,11 @@ impl<T: Lanes> PathFollowingDirectSolver<T> {
     pub fn refactorise(&mut self) {
         path_following_direct::normal_matrix_cholesky_decomposition(
             &self.a,
-            &self.factor.a_norm,
-            &self.factor.l_decomp,
+            &self.at,
+            &self.structure.factor,
             &self.work.d,
             &self.work.diag,
-            &self.factor.l,
+            &mut self.work.gather,
             &mut self.l_data,
         );
     }
@@ -234,9 +245,7 @@ impl<T: Lanes> PathFollowingDirectSolver<T> {
     #[doc(hidden)]
     pub fn resolve(&mut self) {
         path_following_direct::cholesky_solve(
-            self.a.size,
-            &self.factor.l,
-            &self.factor.lt,
+            &self.structure.factor,
             &self.l_data,
             &self.work.rhs,
             &mut self.delta_path.y,
