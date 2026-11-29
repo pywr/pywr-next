@@ -40,13 +40,3 @@ pub fn matrix_vector_product<T: Lanes>(matrix: &Matrix<T>, x: &[T], out: &mut [T
         *o = matrix.row_dot(row, x);
     }
 }
-
-/// Return dot product of x and y
-pub fn dot_product<T: Lanes>(x: &[T], y: &[T]) -> T {
-    x.iter().zip(y.iter()).map(|(&a, &b)| a * b).sum()
-}
-
-/// The Euclidean norm of `x`.
-pub fn vector_norm<T: Lanes>(x: &[T]) -> T {
-    x.iter().map(|&a| a * a).sum::<T>().sqrt()
-}

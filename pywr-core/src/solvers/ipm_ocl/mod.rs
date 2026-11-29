@@ -4,6 +4,7 @@ use crate::clock::Instant;
 use crate::network::{EdgeIndex, Network};
 use crate::node::{Node, NodeBounds, NodeType};
 use crate::solvers::col_edge_map::{ColumnEdgeMap, ColumnEdgeMapBuilder};
+use crate::solvers::ipm_status::record_lp_status;
 use crate::solvers::{
     MultiStateSolver, MultiStateSolverConfig, SolverFeatures, SolverSetupError, SolverSolveError, SolverTimings,
 };
@@ -679,7 +680,8 @@ impl MultiStateSolver for ClIpmF32Solver {
             .par_chunks_mut(self.chunk_size.get())
             .zip(&mut self.built)
             .zip(&mut self.ipm)
-            .map(|((chunk_states, built), ipm)| {
+            .enumerate()
+            .map(|(chunk, ((chunk_states, built), ipm))| {
                 let mut timings = SolverTimings::default();
 
                 built.update(network, timestep, chunk_states, &mut timings)?;
@@ -693,7 +695,7 @@ impl MultiStateSolver for ClIpmF32Solver {
                     .expect("Solve failed with the OpenCL IPM solver.");
                 timings.solve += now.elapsed();
 
-                record_lp_status(solution.status, self.max_iterations, &mut timings)?;
+                record_lp_status(solution.status, chunk * self.chunk_size.get(), &mut timings)?;
 
                 let start_save_solution = Instant::now();
                 let num_states = chunk_states.len();
@@ -713,28 +715,6 @@ impl MultiStateSolver for ClIpmF32Solver {
             })
             .try_reduce(SolverTimings::default, |a, b| Ok(a + b))
     }
-}
-
-/// Add the iterations of a batch of linear programs to the timings.
-///
-/// Returns an error if any of the programs did not converge.
-fn record_lp_status(
-    status: &[ipm_ocl::LpStatus],
-    max_iterations: NonZeroUsize,
-    timings: &mut SolverTimings,
-) -> Result<(), SolverSolveError> {
-    let num_failed = status.iter().filter(|s| !s.converged).count();
-    if num_failed > 0 {
-        return Err(SolverSolveError::IpmNotConverged {
-            num_failed,
-            num_solved: status.len(),
-            max_iterations: max_iterations.get(),
-        });
-    }
-    for lp_status in status {
-        timings.iterations.record(lp_status.iterations as u64);
-    }
-    Ok(())
 }
 
 pub struct ClIpmF64Solver {
@@ -829,7 +809,8 @@ impl MultiStateSolver for ClIpmF64Solver {
             .zip(&mut self.built)
             .zip(&mut self.ipm)
             .zip(&self.queues)
-            .map(|(((chunk_states, built), ipm), queue)| {
+            .enumerate()
+            .map(|(chunk, (((chunk_states, built), ipm), queue))| {
                 let mut timings = SolverTimings::default();
 
                 built.update(network, timestep, chunk_states, &mut timings)?;
@@ -841,7 +822,7 @@ impl MultiStateSolver for ClIpmF64Solver {
                     .expect("Solve failed with the OpenCL IPM solver.");
                 timings.solve += now.elapsed();
 
-                record_lp_status(solution.status, self.max_iterations, &mut timings)?;
+                record_lp_status(solution.status, chunk * self.chunk_size.get(), &mut timings)?;
 
                 let start_save_solution = Instant::now();
                 let num_states = chunk_states.len();

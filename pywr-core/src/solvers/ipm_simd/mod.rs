@@ -4,6 +4,7 @@ use crate::clock::Instant;
 use crate::network::{EdgeIndex, Network};
 use crate::node::{Node, NodeBounds, NodeType};
 use crate::solvers::col_edge_map::{ColumnEdgeMap, ColumnEdgeMapBuilder};
+use crate::solvers::ipm_status::record_lp_status;
 use crate::solvers::{
     MultiStateSolver, MultiStateSolverConfig, SolverFeatures, SolverSetupError, SolverSolveError, SolverTimings,
 };
@@ -385,11 +386,18 @@ impl BuiltSolver {
                 NodeType::Storage => {
                     // The net inflow to a storage node is bounded below by the volume that can
                     // be released and above by the volume that can be stored.
+                    //
+                    // The flows from an interior point method are not exact, so a node's volume
+                    // can drift a little outside its limits. Neither volume is allowed to be
+                    // negative, as that would ask the node to release from empty or store when
+                    // full, and the program would be infeasible.
                     let (lb, ub): (Vec<_>, Vec<_>) = states
                         .iter()
                         .map(
                             |state| match node.get_bounds(network, state).expect("Failed to get node bounds.") {
-                                NodeBounds::Volume(bounds) => (-bounds.available / dt, bounds.missing / dt),
+                                NodeBounds::Volume(bounds) => {
+                                    (-bounds.available.max(0.0) / dt, bounds.missing.max(0.0) / dt)
+                                }
                                 _ => panic!("Volume bounds expected for Storage nodes."),
                             },
                         )
@@ -703,7 +711,8 @@ impl MultiStateSolver for SimdIpmF64Solver {
             .par_chunks_mut(4)
             .zip(&mut self.built)
             .zip(&mut self.ipm)
-            .map(|((chunk_states, built), ipm)| {
+            .enumerate()
+            .map(|(chunk, ((chunk_states, built), ipm))| {
                 let mut timings = SolverTimings::default();
 
                 built.update(network, timestep, chunk_states, &mut timings)?;
@@ -721,18 +730,7 @@ impl MultiStateSolver for SimdIpmF64Solver {
                 timings.solve += now.elapsed();
 
                 // Lanes beyond the number of states are padding, and are not counted.
-                let status = &solution.status[..chunk_states.len()];
-                let num_failed = status.iter().filter(|s| !s.converged).count();
-                if num_failed > 0 {
-                    return Err(SolverSolveError::IpmNotConverged {
-                        num_failed,
-                        num_solved: status.len(),
-                        max_iterations: self.max_iterations.get(),
-                    });
-                }
-                for lane_status in status {
-                    timings.iterations.record(lane_status.iterations as u64);
-                }
+                record_lp_status(&solution.status[..chunk_states.len()], chunk * 4, &mut timings)?;
 
                 let start_save_solution = Instant::now();
 

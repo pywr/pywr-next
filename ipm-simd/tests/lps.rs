@@ -2,10 +2,7 @@
 //!
 //! The kernel solves `maximise c.x` subject to `l <= Ax <= u` and `x >= 0`. Every test is run
 //! with one program at a time and with four at a time, which must agree.
-//!
-//! The ignored tests state what the kernel should do in cases it does not yet handle. Run them
-//! with `cargo test -p ipm-simd --test lps -- --ignored`.
-use ipm_simd::{Lanes, LpBatch, LpStatus, PathFollowingDirectSolver, Tolerances};
+use ipm_simd::{Lanes, LpBatch, LpOutcome, LpStatus, PathFollowingDirectSolver, Tolerances};
 use std::num::NonZeroUsize;
 use std::path::Path;
 use wide::f64x4;
@@ -90,7 +87,10 @@ impl Lp {
             let (scalar_x, scalar_status) = self.solve_lanes::<f64>(&bounds[lane..=lane]).remove(0);
             assert_eq!(*status, scalar_status, "lane {lane} differs from the scalar solve");
             for (a, b) in x.iter().zip(&scalar_x) {
-                assert_close(*a, *b, 1e-9 * b.abs().max(1.0));
+                // A program that is not solved may end with values that are not finite.
+                if !(a.is_nan() && b.is_nan()) {
+                    assert_close(*a, *b, 1e-9 * b.abs().max(1.0));
+                }
             }
         }
 
@@ -128,10 +128,26 @@ fn unique_optimum_at_a_vertex() {
     let lp = two_column_lp([2.0, 1.0]);
     let (x, status) = lp.solve(&[(-INF, 4.0), (-INF, 3.0), (-INF, 5.0)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 4.0, 1e-6);
     assert_close(x[1], 1.0, 1e-6);
     assert_close(lp.objective(&x), 9.0, 1e-6);
+}
+
+/// The start is scaled to the data, so bounds and costs far from one are solved as well.
+#[test]
+fn bounds_and_costs_far_from_one() {
+    let lp = two_column_lp([2000.0, 1000.0]);
+    let (x, status) = lp.solve(&[(-INF, 4e5), (-INF, 3e5), (-INF, 5e5)]);
+    assert!(status.converged());
+    assert_close(x[0], 4e5, 1e-6 * 4e5);
+    assert_close(x[1], 1e5, 1e-6 * 4e5);
+
+    let lp = two_column_lp([2e-3, 1e-3]);
+    let (x, status) = lp.solve(&[(-INF, 4e-3), (-INF, 3e-3), (-INF, 5e-3)]);
+    assert!(status.converged());
+    assert_close(x[0], 4e-3, 1e-8);
+    assert_close(x[1], 1e-3, 1e-8);
 }
 
 /// Each lane holds its own program, and the lanes do not all converge at the same iteration.
@@ -148,7 +164,7 @@ fn lanes_are_solved_independently() {
 
     let expected = [[4.0, 1.0], [1.0, 1.0], [400.0, 50.0], [2.0, 2.0]];
     for (lane, (x, status)) in solutions.iter().enumerate() {
-        assert!(status.converged, "lane {lane} did not converge");
+        assert!(status.converged(), "lane {lane} did not converge");
         assert_close(x[0], expected[lane][0], 1e-5);
         assert_close(x[1], expected[lane][1], 1e-5);
     }
@@ -165,7 +181,7 @@ fn equality_row() {
     };
     let (x, status) = lp.solve(&[(-INF, 5.0), (-INF, 8.0), (0.0, 0.0)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 5.0, 1e-6);
     assert_close(x[1], 5.0, 1e-6);
 }
@@ -176,7 +192,7 @@ fn lower_bound_row() {
     let lp = two_column_lp([-1.0, 1.0]);
     let (x, status) = lp.solve(&[(2.0, INF), (-INF, 3.0), (-INF, 10.0)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 2.0, 1e-6);
     assert_close(x[1], 3.0, 1e-6);
 }
@@ -188,13 +204,13 @@ fn ranged_row() {
 
     // Pushed up to the upper bound.
     let (x, status) = two_column_lp([1.0, 1.0]).solve(&bounds);
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 4.0, 1e-6);
     assert_close(x[1], 3.0, 1e-6);
 
     // Pushed down to the lower bound.
     let (x, status) = two_column_lp([-1.0, 1.0]).solve(&bounds);
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 1.0, 1e-6);
     assert_close(x[1], 3.0, 1e-6);
 }
@@ -206,11 +222,11 @@ fn narrow_ranged_row() {
     let lp = two_column_lp([1.0, 1.0]);
 
     let (x, status) = lp.solve(&[(2.0, 2.5), (-INF, 3.0), (-INF, 10.0)]);
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 2.5, 1e-6);
 
     let (x, status) = lp.solve(&[(2.0, 2.0 + 1e-7), (-INF, 3.0), (-INF, 10.0)]);
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 2.0, 1e-6);
 }
 
@@ -225,7 +241,7 @@ fn ranged_row_on_a_difference() {
     // No more than 6 can be released, so the outflow of 20 that is wanted needs an inflow.
     let (x, status) = lp.solve(&[(-6.0, 4.0), (-INF, 30.0), (-INF, 20.0)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 14.0, 1e-5);
     assert_close(x[1], 20.0, 1e-5);
 }
@@ -243,7 +259,7 @@ fn storage_release_lp() -> Lp {
 fn storage_full() {
     let (x, status) = storage_release_lp().solve(&[(-INF, 10.0), (-100.0, 0.0)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 10.0, 1e-6);
 }
 
@@ -252,7 +268,7 @@ fn storage_full() {
 fn storage_nearly_empty() {
     let (x, status) = storage_release_lp().solve(&[(-INF, 10.0), (-4.0, 96.0)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 4.0, 1e-6);
 }
 
@@ -261,7 +277,7 @@ fn storage_nearly_empty() {
 fn storage_limit_beside_demand_limit() {
     let (x, status) = storage_release_lp().solve(&[(-INF, 10.0), (-10.000000029325667, 89.99999997067434)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 10.0, 1e-6);
 }
 
@@ -271,7 +287,18 @@ fn storage_limit_beside_demand_limit() {
 fn storage_empty() {
     let (x, status) = storage_release_lp().solve(&[(-INF, 10.0), (-0.0, 100.0)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
+    assert_close(x[0], 0.0, 1e-6);
+}
+
+/// A storage node whose volume has drifted below zero by rounding error, so it must release no
+/// more than a tiny negative amount. The program is infeasible by much less than the tolerance,
+/// and should be solved as if the node were empty.
+#[test]
+fn storage_slightly_below_empty() {
+    let (x, status) = storage_release_lp().solve(&[(-INF, 10.0), (1.1312906167404435e-10, 100.00000000011313)]);
+
+    assert!(status.converged());
     assert_close(x[0], 0.0, 1e-6);
 }
 
@@ -281,7 +308,7 @@ fn free_row() {
     let lp = two_column_lp([2.0, 1.0]);
     let (x, status) = lp.solve(&[(-INF, 4.0), (-INF, 3.0), (-INF, INF)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 4.0, 1e-6);
     assert_close(x[1], 3.0, 1e-6);
 }
@@ -292,7 +319,7 @@ fn large_bounds_are_infinite() {
     let lp = two_column_lp([2.0, 1.0]);
     let (x, status) = lp.solve(&[(-f64::MAX, 4.0), (-1e30, 3.0), (-1e20, f64::MAX)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 4.0, 1e-6);
     assert_close(x[1], 3.0, 1e-6);
 }
@@ -311,7 +338,7 @@ fn row_kind_differs_between_lanes() {
 
     let expected = [[4.0, 1.0], [4.0, 1.0], [4.0, 3.0], [4.0, 2.0]];
     for (lane, (x, status)) in solutions.iter().enumerate() {
-        assert!(status.converged, "lane {lane} did not converge");
+        assert!(status.converged(), "lane {lane} did not converge");
         assert_close(x[0], expected[lane][0], 1e-5);
         assert_close(x[1], expected[lane][1], 1e-5);
     }
@@ -324,7 +351,7 @@ fn many_optimal_solutions() {
     let lp = two_column_lp([1.0, 1.0]);
     let (x, status) = lp.solve(&[(-INF, 4.0), (-INF, 4.0), (-INF, 5.0)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(lp.objective(&x), 5.0, 1e-6);
     assert!(x[0] <= 4.0 + 1e-6 && x[1] <= 4.0 + 1e-6);
     assert!(x[0] >= -1e-6 && x[1] >= -1e-6);
@@ -336,22 +363,18 @@ fn zero_upper_bound() {
     let lp = two_column_lp([2.0, 1.0]);
     let (x, status) = lp.solve(&[(-INF, 0.0), (-INF, 0.0), (-INF, 5.0)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 0.0, 1e-6);
     assert_close(x[1], 0.0, 1e-6);
 }
 
 /// One column is held at zero by its bound while the other is free to reach its own.
-///
-/// The stopping test is relative to the size of the dual variables, which start large, so it
-/// can pass before the solution is accurate.
 #[test]
-#[ignore = "the solve stops early: the second column is 2e-4 short of its bound"]
 fn zero_bound_beside_an_active_bound() {
     let lp = two_column_lp([2.0, 1.0]);
     let (x, status) = lp.solve(&[(-INF, 0.0), (-INF, 3.0), (-INF, 5.0)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 0.0, 1e-6);
     assert_close(x[1], 3.0, 1e-6);
 }
@@ -365,7 +388,7 @@ fn repeated_equality_row() {
     };
     let (x, status) = lp.solve(&[(-INF, 5.0), (-INF, 8.0), (0.0, 0.0), (0.0, 0.0)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 5.0, 1e-6);
     assert_close(x[1], 5.0, 1e-6);
 }
@@ -373,10 +396,8 @@ fn repeated_equality_row() {
 /// Two columns that carry flow each way between two storage nodes, with opposite costs.
 ///
 /// Only their difference matters, so adding the same amount to both changes neither the rows
-/// nor the objective, and the set of optimal solutions is unbounded. The pair grows without
-/// limit along that direction instead of settling.
+/// nor the objective, and the set of optimal solutions is unbounded.
 #[test]
-#[ignore = "the pair of opposing columns grows until the solve panics with NaN"]
 fn opposing_columns_between_storage_nodes() {
     let lp = Lp {
         rows: vec![
@@ -391,7 +412,7 @@ fn opposing_columns_between_storage_nodes() {
     };
     let (x, status) = lp.solve(&[(-INF, 10.0), (-3.0, 7.0), (-4.0, 6.0)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0] - x[1], 3.0, 1e-6);
     assert_close(x[2], 7.0, 1e-6);
     assert_close(lp.objective(&x), 70.15, 1e-6);
@@ -399,18 +420,27 @@ fn opposing_columns_between_storage_nodes() {
 
 /// No point satisfies `x0 <= -1` with `x0 >= 0`.
 #[test]
-#[ignore = "the solve panics with NaN instead of reporting the program did not converge"]
 fn infeasible() {
     let lp = two_column_lp([2.0, 1.0]);
     let (_, status) = lp.solve(&[(-INF, -1.0), (-INF, 3.0), (-INF, 5.0)]);
 
-    assert!(!status.converged);
-    assert_eq!(status.iterations as usize, MAX_ITERATIONS.get());
+    assert_eq!(status.outcome, LpOutcome::PrimalInfeasible);
+}
+
+/// No point satisfies a minimum flow above a maximum on the same column.
+#[test]
+fn infeasible_lower_bound_above_upper_bound() {
+    let lp = Lp {
+        rows: vec![vec![1.0, 0.0], vec![1.0, 1.0]],
+        c: vec![1.0, 1.0],
+    };
+    let (_, status) = lp.solve(&[(5.0, INF), (-INF, 3.0)]);
+
+    assert_eq!(status.outcome, LpOutcome::PrimalInfeasible);
 }
 
 /// Nothing limits the second column, so the objective can grow without bound.
 #[test]
-#[ignore = "the solve panics with NaN instead of reporting the program did not converge"]
 fn unbounded() {
     let lp = Lp {
         rows: vec![vec![1.0, 0.0]],
@@ -418,7 +448,24 @@ fn unbounded() {
     };
     let (_, status) = lp.solve(&[(-INF, 4.0)]);
 
-    assert!(!status.converged);
+    assert_eq!(status.outcome, LpOutcome::DualInfeasible);
+}
+
+/// An infeasible program in one lane does not stop the others reaching their solutions.
+#[test]
+fn infeasible_lane_beside_feasible_lanes() {
+    let lp = two_column_lp([2.0, 1.0]);
+    let feasible = Bounds::new(&[(-INF, 4.0), (-INF, 3.0), (-INF, 5.0)]);
+    let infeasible = Bounds::new(&[(-INF, -1.0), (-INF, 3.0), (-INF, 5.0)]);
+    let solutions = lp.solve4([&feasible, &infeasible, &feasible, &feasible]);
+
+    assert_eq!(solutions[1].1.outcome, LpOutcome::PrimalInfeasible);
+    for lane in [0, 2, 3] {
+        let (x, status) = &solutions[lane];
+        assert!(status.converged(), "lane {lane} did not converge");
+        assert_close(x[0], 4.0, 1e-6);
+        assert_close(x[1], 1.0, 1e-6);
+    }
 }
 
 /// Solve every program of a batch `T::LANES` at a time, and return the objective and status
@@ -458,6 +505,21 @@ fn solve_batch<T: Lanes>(batch: &LpBatch) -> Vec<(f64, LpStatus)> {
     results
 }
 
+/// A program from a random benchmark model where Mehrotra's corrected steps become very short
+/// once the gap is small, and the solve stalls unless it falls back to a more centred direction.
+#[test]
+fn short_steps_near_solution() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/short-steps-near-solution.json");
+    let batch = LpBatch::read_json(&path).expect("Failed to read the linear program.");
+
+    let simd = solve_batch::<f64x4>(&batch);
+    let scalar = solve_batch::<f64>(&batch);
+
+    assert!(simd[0].1.converged());
+    assert_eq!(simd[0].1, scalar[0].1);
+    assert_close(simd[0].0, scalar[0].0, 1e-6 * scalar[0].0.abs());
+}
+
 /// A program from a random benchmark model where a bound on one flow is active beside the
 /// mass balance it feeds. The pivots of those rows are small and badly rounded near the
 /// solution, and treating them as lost stops this program converging.
@@ -469,7 +531,7 @@ fn active_bound_beside_mass_balance() {
     let simd = solve_batch::<f64x4>(&batch);
     let scalar = solve_batch::<f64>(&batch);
 
-    assert!(simd[0].1.converged);
+    assert!(simd[0].1.converged());
     assert_eq!(simd[0].1, scalar[0].1);
     assert_close(simd[0].0, scalar[0].0, 1e-6 * scalar[0].0.abs());
 }
@@ -489,7 +551,7 @@ fn fixtures_match_reference_objective() {
         let scalar = solve_batch::<f64>(batch);
 
         for (lp, ((objective, status), (scalar_objective, scalar_status))) in simd.iter().zip(&scalar).enumerate() {
-            assert!(status.converged, "{}: program {lp} did not converge", batch.name);
+            assert!(status.converged(), "{}: program {lp} did not converge", batch.name);
             assert_eq!(status, scalar_status, "{}: program {lp}", batch.name);
 
             let reference = batch.reference_objective[lp];

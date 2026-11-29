@@ -8,14 +8,22 @@ mod path_following_direct;
 
 use common::Matrix;
 use ipm_common::SparseNormalCholeskyIndices;
-pub use ipm_common::{LpBatch, LpStatus};
+pub use ipm_common::{LpBatch, LpOutcome, LpStatus};
 pub use lanes::Lanes;
 use nalgebra_sparse::CsrMatrix;
 pub use path_following_direct::INFINITE_BOUND;
-use path_following_direct::{FactorIndices, PathData, RowData, WorkData, normal_eqn_init, normal_eqn_step};
+use path_following_direct::{FactorIndices, PathData, Progress, RowData, WorkData, normal_eqn_init, normal_eqn_step};
 use std::num::NonZeroUsize;
 use wide::f64x4;
 
+/// The tolerances a solution must meet.
+///
+/// Each is relative to the size of the program:
+///
+/// - primal feasibility: `|| b - Ax - w || / (1 + || b ||)`
+/// - dual feasibility: `|| c - A^T y + z || / (1 + || c ||)`
+/// - optimality: the sum of the complementarity products, `x.z + s_u.v + s_l.q`, divided by
+///   `1 + |c.x|`. For a feasible point this is the gap between the primal and dual objectives.
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct Tolerances {
     pub primal_feasibility: f64,
@@ -28,7 +36,10 @@ impl Default for Tolerances {
         Self {
             primal_feasibility: 1e-8,
             dual_feasibility: 1e-8,
-            optimality: 1e-8,
+            // An interior point is not at a vertex, and the flows it gives are only as accurate
+            // as the gap allows. This is tight enough for flows to agree with a simplex
+            // solver's to about 1e-6.
+            optimality: 1e-10,
         }
     }
 }
@@ -59,8 +70,10 @@ pub struct PathFollowingDirectSolver<T> {
     l_data: Vec<T>,
     rows: RowData<T>,
     path: PathData<T>,
+    affine_path: PathData<T>,
     delta_path: PathData<T>,
     work: WorkData<T>,
+    progress: Progress<T>,
     status: Vec<LpStatus>,
 }
 
@@ -93,16 +106,22 @@ impl<T: Lanes> PathFollowingDirectSolver<T> {
             l_data,
             rows: RowData::new(num_rows),
             path: PathData::new(num_rows, num_cols),
+            affine_path: PathData::new(num_rows, num_cols),
             delta_path: PathData::new(num_rows, num_cols),
             work: WorkData::new(num_rows, num_cols),
+            progress: Progress::new(num_cols),
             status: vec![LpStatus::default(); T::LANES],
         }
     }
 
     /// Solve one linear program per lane.
     ///
-    /// The solve stops when every lane has converged or after `max_iterations` steps. Lanes that
-    /// did not converge are reported in the returned status; their solution is the last iterate.
+    /// The solve stops when every lane has stopped or after `max_iterations` steps. Each lane
+    /// stops when its program is optimal, infeasible or unbounded, or when it can make no more
+    /// progress. A lane that stops making progress is optimal if its best iterate came within a
+    /// thousand times every tolerance, and is returned to that iterate; otherwise it has failed
+    /// for numerical reasons. The returned status gives the outcome of each lane; the solution of
+    /// a lane that is not optimal is its last iterate.
     pub fn solve(
         &mut self,
         row_lower: &[T],
@@ -120,47 +139,45 @@ impl<T: Lanes> PathFollowingDirectSolver<T> {
         );
 
         self.rows.set_bounds(row_lower, row_upper, self.at.size);
-        normal_eqn_init(&self.rows, &mut self.path);
+        normal_eqn_init(&self.rows, c, &mut self.path);
+        self.progress.reset();
 
-        let delta = T::splat(0.1);
-        self.status.fill(LpStatus::default());
-        let mut iter = 0;
+        // Lanes that reach the iteration limit keep this status.
+        self.status.fill(LpStatus {
+            iterations: max_iterations.get() as u32,
+            outcome: LpOutcome::IterationLimit,
+        });
+        let all_lanes = (1u32 << T::LANES) - 1;
+        let mut done = 0u32;
 
-        loop {
-            let converged = normal_eqn_step(
+        for iter in 0..max_iterations.get() {
+            let outcomes = normal_eqn_step(
                 &self.a,
                 &self.at,
                 &self.factor,
                 &mut self.l_data,
                 &self.rows,
                 &mut self.path,
+                &mut self.affine_path,
                 &mut self.delta_path,
                 &mut self.work,
+                &mut self.progress,
                 c,
-                delta,
                 tolerances,
+                done,
             );
 
-            // A converged lane takes no further steps, so its count stops at the first
-            // iteration it is seen to have converged.
-            for (lane, lane_status) in self.status.iter_mut().enumerate() {
-                if !lane_status.converged && converged & (1 << lane) != 0 {
-                    lane_status.iterations = iter as u32;
-                    lane_status.converged = true;
+            for (lane, outcome) in outcomes.iter().enumerate().take(T::LANES) {
+                if let Some(outcome) = outcome {
+                    self.status[lane] = LpStatus {
+                        iterations: iter as u32,
+                        outcome: *outcome,
+                    };
+                    done |= 1 << lane;
                 }
             }
 
-            if self.status.iter().all(|s| s.converged) {
-                break;
-            }
-
-            iter += 1;
-
-            if iter >= max_iterations.get() {
-                // Lanes that have not converged have taken every step allowed.
-                for lane_status in self.status.iter_mut().filter(|s| !s.converged) {
-                    lane_status.iterations = iter as u32;
-                }
+            if done == all_lanes {
                 break;
             }
         }
@@ -180,8 +197,7 @@ impl<T: Lanes> PathFollowingDirectSolver<T> {
             &self.a,
             &self.factor.a_norm,
             &self.factor.l_decomp,
-            &self.path.x,
-            &self.path.z,
+            &self.work.d,
             &self.work.diag,
             &self.factor.l,
             &mut self.l_data,

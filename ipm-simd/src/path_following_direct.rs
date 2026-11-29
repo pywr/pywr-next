@@ -12,8 +12,11 @@
 //! dual variable that goes with it, are:
 //!
 //! - from the upper bound of the row, `s_u = w`, with dual `v >= 0`;
-//! - from the lower bound of the row, `s_l = k - w`, with dual `q >= 0`, where `k = u - l` if
-//!   the row has both bounds and `k = 0` if it has only a lower bound.
+//! - from the lower bound of the row, `s_l = t`, with dual `q >= 0`, where `w + t = k`, and
+//!   `k = u - l` if the row has both bounds and `k = 0` if it has only a lower bound.
+//!
+//! `t` is a variable of its own rather than `k - w`: when the slack is close to its lower bound
+//! that difference loses its precision, and can be zero when the distance is not.
 //!
 //! The dual of the row itself is `y = v - q`. A row with `l = u` has no slack and a free `y`.
 //! A row with neither bound is left out of the program: its `y` is held at zero.
@@ -21,19 +24,57 @@
 //! Every row can be of a different kind in each lane. The kinds are told apart by indicator
 //! values of zero or one (see [`RowData`]) so that the arithmetic is the same for every lane.
 //!
-//! Each step solves the normal equations `(A (X/Z) A^T + E) dy = rhs` by sparse Cholesky
-//! factorisation, where `E` is diagonal with `1 / (v/s_u + q/s_l)` for a row with a slack and
-//! zero for an equality row. The other directions follow from `dy`.
+//! Each step is Mehrotra's predictor-corrector method. The normal equations
+//! `(A D A^T + E) dy = rhs` are factorised once by sparse Cholesky and solved twice: for the
+//! affine direction, which aims straight at a solution, and for the corrected direction, which
+//! adds centring and a second-order correction. `D` is diagonal with `1 / (z/x + rho)`, where
+//! `rho` is a small primal regularisation, and `E` is diagonal with `1 / (v/s_u + q/t)` for a
+//! row with a slack and zero for an equality row. The primal and dual variables take steps of
+//! different lengths.
+//!
+//! Each lane stops when its program is optimal, or is found to be infeasible or unbounded, or
+//! its iterates are no longer finite. A lane that has stopped takes no further steps.
 use crate::Tolerances;
-use crate::common::{Matrix, dot_product, matrix_vector_product, vector_norm};
+use crate::common::{Matrix, matrix_vector_product};
 use crate::lanes::Lanes;
-use ipm_common::SparseNormalCholeskyIndices;
+use ipm_common::{LpOutcome, SparseNormalCholeskyIndices};
 
 /// A bound at least this large in magnitude is treated as no bound at all.
 pub const INFINITE_BOUND: f64 = 1e20;
 
-/// The value every positive variable starts from.
-const INITIAL_VALUE: f64 = 1000.0;
+/// The most lanes a group of values may have.
+pub const MAX_LANES: usize = 8;
+
+/// The fraction of the distance to the boundary that a step may take.
+const STEP_FRACTION: f64 = 0.995;
+
+/// The primal regularisation `rho`. It bounds the entries of `D` by `1 / rho`, which keeps the
+/// normal matrix from being dominated by columns whose `x` grows without limit.
+const PRIMAL_REGULARISATION: f64 = 1e-10;
+
+/// How nearly an iterate must satisfy the conditions of a ray, relative to its size.
+///
+/// A ray of the duals shows that no primal point is feasible, and a ray of the primal shows the
+/// objective is unbounded. Each is tested only once the iterate's size, relative to the size of
+/// the data, passes the reciprocal of this; below that the conditions could hold by chance.
+const RAY_TOLERANCE: f64 = 1e-6;
+
+/// A corrected step shorter than this, in either the primal or the dual, is replaced by a step
+/// along a more centred direction if that is longer.
+const SHORT_STEP: f64 = 0.1;
+
+/// The least centring parameter of the direction that replaces a short step.
+const SAFE_CENTRING: f64 = 0.5;
+
+/// An iterate within this multiple of every tolerance is acceptable. A lane whose progress
+/// stalls is stopped, and is optimal if its best iterate was acceptable.
+const ACCEPTABLE_MULTIPLE: f64 = 1e3;
+
+/// Progress is a reduction of the merit (see [`Progress`]) to this fraction of its best value.
+const PROGRESS_FRACTION: f64 = 0.9;
+
+/// A lane stops after this many steps in a row without progress once it is feasible.
+const STALL_LIMIT: u32 = 5;
 
 /// The value given to a pivot of the Cholesky factorisation that is exactly zero. It is large
 /// enough to hold that row's `dy` at zero for the step and to leave the other rows undisturbed.
@@ -147,7 +188,6 @@ impl<T: Lanes> RowData<T> {
     ///
     /// A row whose lower bound is not below its upper bound is an equality at the upper bound.
     pub fn set_bounds(&mut self, lower: &[T], upper: &[T], num_cols: usize) {
-        const MAX_LANES: usize = 8;
         assert!(T::LANES <= MAX_LANES);
         let mut num_pairs = [num_cols as f64; MAX_LANES];
 
@@ -227,6 +267,8 @@ pub struct PathData<T> {
     pub y: Vec<T>,
     /// The slacks of the rows.
     pub w: Vec<T>,
+    /// The distances of the rows' slacks from their lower bounds; zero for a row without one.
+    pub t: Vec<T>,
     /// The duals of the rows' upper bounds.
     pub v: Vec<T>,
     /// The duals of the rows' lower bounds.
@@ -240,6 +282,7 @@ impl<T: Lanes> PathData<T> {
             z: vec![T::splat(0.0); num_cols],
             y: vec![T::splat(0.0); num_rows],
             w: vec![T::splat(0.0); num_rows],
+            t: vec![T::splat(0.0); num_rows],
             v: vec![T::splat(0.0); num_rows],
             q: vec![T::splat(0.0); num_rows],
         }
@@ -250,35 +293,103 @@ impl<T: Lanes> PathData<T> {
 pub struct WorkData<T> {
     /// A work array the size of `x`.
     tmp: Vec<T>,
+    /// The dual residual `c - A^T y + z`.
+    rd: Vec<T>,
+    /// The scaling `D` of each column.
+    pub d: Vec<T>,
+    /// `1/x` and `1/z`.
+    inv_x: Vec<T>,
+    inv_z: Vec<T>,
+    /// `r_d + r_xz/x` for each column.
+    g: Vec<T>,
+    /// The target of each column's complementarity product, less its current value.
+    rxz: Vec<T>,
+    /// The primal residual `b - Ax - w`.
+    rp: Vec<T>,
+    /// The residual `k - w - t` of each row with a lower bound.
+    rt: Vec<T>,
     /// The right-hand side of the normal equations.
     pub rhs: Vec<T>,
     /// The diagonal term `E` of the normal matrix, without the term for free rows.
     e: Vec<T>,
     /// The diagonal added to the normal matrix: `E`, or a large value for a free row.
     pub diag: Vec<T>,
-    /// `mu (1/s_u - 1/s_l) - y` for each row.
-    beta: Vec<T>,
+    /// `r_v/s_u - (r_q - q r_t)/t` for each row.
+    h: Vec<T>,
     /// `1/s_u` where the row has an upper bound, otherwise zero.
     inv_su: Vec<T>,
-    /// `1/s_l` where the row has a lower bound, otherwise zero.
+    /// `1/t` where the row has a lower bound, otherwise zero.
     inv_sl: Vec<T>,
+    /// `1/v` where the row has an upper bound, otherwise zero.
+    inv_v: Vec<T>,
+    /// `1/q` where the row has a lower bound, otherwise zero.
+    inv_q: Vec<T>,
+    /// The target of each row's upper bound complementarity product, less its current value.
+    rv: Vec<T>,
+    /// The target of each row's lower bound complementarity product, less its current value.
+    rq: Vec<T>,
 }
 
 impl<T: Lanes> WorkData<T> {
     pub fn new(num_rows: usize, num_cols: usize) -> Self {
+        let cols = || vec![T::splat(0.0); num_cols];
+        let rows = || vec![T::splat(0.0); num_rows];
         Self {
-            tmp: vec![T::splat(0.0); num_cols],
-            rhs: vec![T::splat(0.0); num_rows],
-            e: vec![T::splat(0.0); num_rows],
-            diag: vec![T::splat(0.0); num_rows],
-            beta: vec![T::splat(0.0); num_rows],
-            inv_su: vec![T::splat(0.0); num_rows],
-            inv_sl: vec![T::splat(0.0); num_rows],
+            tmp: cols(),
+            rd: cols(),
+            d: cols(),
+            inv_x: cols(),
+            inv_z: cols(),
+            g: cols(),
+            rxz: cols(),
+            rp: rows(),
+            rt: rows(),
+            rhs: rows(),
+            e: rows(),
+            diag: rows(),
+            h: rows(),
+            inv_su: rows(),
+            inv_sl: rows(),
+            inv_v: rows(),
+            inv_q: rows(),
+            rv: rows(),
+            rq: rows(),
         }
     }
 }
 
-/// Compute the Cholesky decomposition of the normal matrix `A (X/Z) A^T + diag`.
+/// The best iterate of each lane so far.
+///
+/// An iterate's merit is the largest of its relative primal and dual residuals and its relative
+/// gap, each divided by its tolerance; it is optimal when the merit is at most one. Near a
+/// solution that the arithmetic cannot resolve, as when a program is infeasible by less than
+/// the tolerance, the merit can stop falling and then grow as the duals do. The best iterate is
+/// kept so that it can be returned instead.
+pub struct Progress<T> {
+    /// The columns of the best iterate of each lane.
+    best_x: Vec<T>,
+    best_merit: [f64; MAX_LANES],
+    /// The steps taken since the merit last made progress.
+    stalled: [u32; MAX_LANES],
+}
+
+impl<T: Lanes> Progress<T> {
+    pub fn new(num_cols: usize) -> Self {
+        Self {
+            best_x: vec![T::splat(0.0); num_cols],
+            best_merit: [f64::INFINITY; MAX_LANES],
+            stalled: [0; MAX_LANES],
+        }
+    }
+
+    /// Forget the iterates of a previous solve.
+    pub fn reset(&mut self) {
+        self.best_merit = [f64::INFINITY; MAX_LANES];
+        self.stalled = [0; MAX_LANES];
+    }
+}
+
+/// Compute the Cholesky decomposition of the normal matrix `A D A^T + diag`.
 ///
 /// The normal matrix becomes singular to working precision when a row comes to depend on the
 /// rows before it. This is usual near a solution where two rows limit the same flow. The pivot
@@ -293,8 +404,7 @@ pub fn normal_matrix_cholesky_decomposition<T: Lanes>(
     a: &Matrix<T>,
     a_norm_ptr: &ANormIndices,
     l_decomp_ptr: &LDecompositionIndices,
-    x: &[T],
-    z: &[T],
+    d: &[T],
     diag: &[T],
     l_ptr: &LIndices,
     l_data: &mut [T],
@@ -316,7 +426,7 @@ pub fn normal_matrix_cholesky_decomposition<T: Lanes>(
 
             for ind in ind_start..ind_end {
                 let xind = a_norm_ptr.indices[ind];
-                val += a.data[a_norm_ptr.indptr_i[ind]] * a.data[a_norm_ptr.indptr_j[ind]] * x[xind] / z[xind];
+                val += a.data[a_norm_ptr.indptr_i[ind]] * a.data[a_norm_ptr.indptr_j[ind]] * d[xind];
             }
             // Now remove the previous L entries
             let ind_start = l_decomp_ptr.indptr[l_entry];
@@ -406,10 +516,152 @@ impl FactorIndices {
     }
 }
 
-/// Perform a single step of the path-following algorithm.
+/// The variables of the path, borrowed as slices of exactly the length they are indexed over.
 ///
-/// Returns a bit for each lane, set where that lane's program has converged. A converged lane
-/// takes no step.
+/// A slice's length is known not to change, which lets the bounds checks be removed from the
+/// loops; through the `Vec`s it would be read again after every write.
+struct Vars<'a, T> {
+    x: &'a mut [T],
+    z: &'a mut [T],
+    y: &'a mut [T],
+    w: &'a mut [T],
+    t: &'a mut [T],
+    v: &'a mut [T],
+    q: &'a mut [T],
+}
+
+impl<'a, T> Vars<'a, T> {
+    fn new(path: &'a mut PathData<T>, num_rows: usize, num_cols: usize) -> Self {
+        Self {
+            x: &mut path.x[..num_cols],
+            z: &mut path.z[..num_cols],
+            y: &mut path.y[..num_rows],
+            w: &mut path.w[..num_rows],
+            t: &mut path.t[..num_rows],
+            v: &mut path.v[..num_rows],
+            q: &mut path.q[..num_rows],
+        }
+    }
+}
+
+/// The kind of each row, borrowed as slices.
+struct Rows<'a, T> {
+    b: &'a [T],
+    has_upper: &'a [T],
+    has_lower: &'a [T],
+    has_slack: &'a [T],
+    range: &'a [T],
+    free: &'a [T],
+}
+
+impl<'a, T> Rows<'a, T> {
+    fn new(rows: &'a RowData<T>, num_rows: usize) -> Self {
+        Self {
+            b: &rows.b[..num_rows],
+            has_upper: &rows.has_upper[..num_rows],
+            has_lower: &rows.has_lower[..num_rows],
+            has_slack: &rows.has_slack[..num_rows],
+            range: &rows.range[..num_rows],
+            free: &rows.free[..num_rows],
+        }
+    }
+}
+
+/// Solve the Newton system for a direction, given the targets of the complementarity products
+/// in `work.rxz`, `work.rv` and `work.rq`. The normal matrix must already be factorised.
+///
+/// Returns the reciprocals of the longest primal and dual steps along the direction that keep
+/// every variable that must be positive from becoming negative. A reciprocal of zero means any
+/// step is safe.
+#[allow(clippy::too_many_arguments)]
+fn solve_direction<T: Lanes>(
+    a: &Matrix<T>,
+    at: &Matrix<T>,
+    factor: &FactorIndices,
+    l_data: &[T],
+    rows: &Rows<T>,
+    vars: &Vars<T>,
+    work: &mut WorkData<T>,
+    dir: &mut Vars<T>,
+) -> (T, T) {
+    let one = T::splat(1.0);
+    let num_rows = a.size;
+    let num_cols = at.size;
+    let tmp = &mut work.tmp[..num_cols];
+    let g = &mut work.g[..num_cols];
+    let rd = &work.rd[..num_cols];
+    let d = &work.d[..num_cols];
+    let inv_x = &work.inv_x[..num_cols];
+    let inv_z = &work.inv_z[..num_cols];
+    let rxz = &work.rxz[..num_cols];
+    let rp = &work.rp[..num_rows];
+    let rt = &work.rt[..num_rows];
+    let rhs = &mut work.rhs[..num_rows];
+    let e = &work.e[..num_rows];
+    let h = &mut work.h[..num_rows];
+    let inv_su = &work.inv_su[..num_rows];
+    let inv_sl = &work.inv_sl[..num_rows];
+    let inv_v = &work.inv_v[..num_rows];
+    let inv_q = &work.inv_q[..num_rows];
+    let rv = &work.rv[..num_rows];
+    let rq = &work.rq[..num_rows];
+
+    // With `g = r_d + r_xz/x` and `h = r_v/s_u - (r_q - q r_t)/t` the system reduces to
+    //     (A D A^T + E) dy = A D g + E h - r_p.
+    for col in 0..num_cols {
+        g[col] = rd[col] + rxz[col] * inv_x[col];
+        tmp[col] = d[col] * g[col];
+    }
+    for row in 0..num_rows {
+        h[row] = inv_su[row] * rv[row] - inv_sl[row] * (rq[row] - vars.q[row] * rt[row]);
+        rhs[row] = (a.row_dot(row, tmp) + e[row] * h[row] - rp[row]) * (one - rows.free[row]);
+    }
+
+    cholesky_solve(num_rows, &factor.l, &factor.lt, l_data, rhs, dir.y);
+
+    // The other directions follow from `dy`:
+    //     dx = D (g - A^T dy)
+    //     dz = (r_xz - z dx) / x
+    //     dw = E (h - dy)
+    //     dv = (r_v - v dw) / s_u
+    //     dt = r_t - dw
+    //     dq = (r_q - q dt) / t
+    // and the step limits from the ratios of each direction to its variable.
+    let mut primal = T::splat(0.0);
+    let mut dual = T::splat(0.0);
+
+    for row in 0..num_rows {
+        dir.y[row] = dir.y[row] * (one - rows.free[row]);
+    }
+    for col in 0..num_cols {
+        let atdy = at.row_dot(col, dir.y);
+        let dx = d[col] * (g[col] - atdy);
+        let dz = (rxz[col] - vars.z[col] * dx) * inv_x[col];
+        dir.x[col] = dx;
+        dir.z[col] = dz;
+        primal = primal.max(-dx * inv_x[col]);
+        dual = dual.max(-dz * inv_z[col]);
+    }
+    for row in 0..num_rows {
+        let dw = e[row] * (h[row] - dir.y[row]);
+        let dt = rows.has_lower[row] * (rt[row] - dw);
+        let dv = (rv[row] - vars.v[row] * dw) * inv_su[row];
+        let dq = (rq[row] - vars.q[row] * dt) * inv_sl[row];
+        dir.w[row] = dw;
+        dir.t[row] = dt;
+        dir.v[row] = dv;
+        dir.q[row] = dq;
+        primal = primal.max(-dw * inv_su[row]).max(-dt * inv_sl[row]);
+        dual = dual.max(-dv * inv_v[row]).max(-dq * inv_q[row]);
+    }
+
+    (primal, dual)
+}
+
+/// Perform a single step of the predictor-corrector method.
+///
+/// The lanes whose bits are set in `done` have already stopped; they are not tested and take
+/// no step. Returns the outcome of each lane that stops at this step.
 #[allow(clippy::too_many_arguments)]
 pub fn normal_eqn_step<T: Lanes>(
     a: &Matrix<T>,  // Sparse A matrix
@@ -418,208 +670,382 @@ pub fn normal_eqn_step<T: Lanes>(
     l_data: &mut [T],
     rows: &RowData<T>,
     path: &mut PathData<T>,
+    affine_path: &mut PathData<T>,
     delta_path: &mut PathData<T>,
     work: &mut WorkData<T>,
+    progress: &mut Progress<T>,
     c: &[T],
-    delta: T,
     tolerances: &Tolerances,
-) -> u32 {
+    done: u32,
+) -> [Option<LpOutcome>; MAX_LANES] {
     let zero = T::splat(0.0);
     let one = T::splat(1.0);
     let num_rows = a.size;
     let num_cols = at.size;
+    let num_pairs = rows.num_pairs;
 
-    // Everything is borrowed as a slice of exactly the length it is indexed over. A slice's
-    // length is then known not to change, which lets the bounds checks be removed from the
-    // loops below; through the `Vec`s it would be read again after every write.
-    let x = &mut path.x[..num_cols];
-    let z = &mut path.z[..num_cols];
-    let y = &mut path.y[..num_rows];
-    let w = &mut path.w[..num_rows];
-    let v = &mut path.v[..num_rows];
-    let q = &mut path.q[..num_rows];
-    let dx = &mut delta_path.x[..num_cols];
-    let dz = &mut delta_path.z[..num_cols];
-    let dy = &mut delta_path.y[..num_rows];
-    let dw = &mut delta_path.w[..num_rows];
-    let dv = &mut delta_path.v[..num_rows];
-    let dq = &mut delta_path.q[..num_rows];
+    let rows = Rows::new(rows, num_rows);
+    let mut vars = Vars::new(path, num_rows, num_cols);
+    let mut affine = Vars::new(affine_path, num_rows, num_cols);
+    let mut delta = Vars::new(delta_path, num_rows, num_cols);
     let c = &c[..num_cols];
 
-    let b = &rows.b[..num_rows];
-    let row_has_upper = &rows.has_upper[..num_rows];
-    let row_has_lower = &rows.has_lower[..num_rows];
-    let row_has_slack = &rows.has_slack[..num_rows];
-    let row_range = &rows.range[..num_rows];
-    let row_free = &rows.free[..num_rows];
+    // The residuals, objectives and sizes that the tests for stopping need.
+    let mut rp_sq = zero;
+    let mut b_sq = zero;
+    let mut ax_w_sq = zero;
+    {
+        let rp = &mut work.rp[..num_rows];
+        let rt = &mut work.rt[..num_rows];
+        for row in 0..num_rows {
+            let r = rows.has_lower[row] * (rows.range[row] - vars.w[row] - vars.t[row]);
+            rt[row] = r;
+            rp_sq += r * r;
 
-    let tmp = &mut work.tmp[..num_cols];
-    let rhs = &mut work.rhs[..num_rows];
-    let work_e = &mut work.e[..num_rows];
-    let work_diag = &mut work.diag[..num_rows];
-    let work_beta = &mut work.beta[..num_rows];
-    let work_inv_su = &mut work.inv_su[..num_rows];
-    let work_inv_sl = &mut work.inv_sl[..num_rows];
-
-    // Primal feasibility: || b - Ax - w || / (1 + || x ||), over the rows that are not free.
-    // The residual of each row is kept in `rhs` for use below.
-    let mut normr = zero;
-    for row in 0..num_rows {
-        let residual = (b[row] - a.row_dot(row, x) - w[row]) * (one - row_free[row]);
-        rhs[row] = residual;
-        normr += residual * residual;
-    }
-    let normx = vector_norm(x);
-    let normr = normr.sqrt() / (one + normx);
-
-    // Dual feasibility: || c - A^T y + z || / (1 + || y ||). `tmp` is left holding `A^T y`.
-    matrix_vector_product(at, y, tmp);
-    let mut norms = zero;
-    for col in 0..num_cols {
-        let residual = z[col] + c[col] - tmp[col];
-        norms += residual * residual;
-    }
-    let normy = vector_norm(y);
-    let norms = norms.sqrt() / (one + normy);
-
-    // Optimality: the sum of the complementarity products.
-    let mut gamma = dot_product(z, x);
-    for row in 0..num_rows {
-        gamma += row_has_upper[row] * w[row] * v[row] + row_has_lower[row] * (row_range[row] - w[row]) * q[row];
-    }
-
-    let mu = delta * gamma / rows.num_pairs;
-    // update relative tolerance
-    let gamma = gamma / (one + normx + normy);
-
-    let mut converged = 0u32;
-    for lane in 0..T::LANES {
-        let g = gamma.lane(lane);
-        if g.is_nan() {
-            panic!("NaN encountered during IPM solve!")
-        }
-        if normr.lane(lane) < tolerances.primal_feasibility
-            && norms.lane(lane) < tolerances.dual_feasibility
-            && g < tolerances.optimality
-        {
-            converged |= 1 << lane;
+            let not_free = one - rows.free[row];
+            let ax_w = (a.row_dot(row, vars.x) + vars.w[row]) * not_free;
+            let r = rows.b[row] * not_free - ax_w;
+            rp[row] = r;
+            rp_sq += r * r;
+            b_sq += rows.b[row] * rows.b[row];
+            ax_w_sq += ax_w * ax_w;
         }
     }
 
-    if converged.count_ones() as usize == T::LANES {
-        // Feasible and optimal; no further work!
-        return converged;
-    }
-
-    // Solve the normal equations
-    //   1. Calculate the right-hand side:
-    //        A (X/Z) (c - A^T y + mu/x) + E (mu (1/s_u - 1/s_l) - y) - (b - Ax - w)
-    for col in 0..num_cols {
-        tmp[col] = x[col] * (c[col] - tmp[col] + mu / x[col]) / z[col];
-    }
-    for row in 0..num_rows {
-        let has_upper = row_has_upper[row];
-        let has_lower = row_has_lower[row];
-        let free = row_free[row];
-
-        // Where a bound is absent its distance is replaced by one, so the division is safe.
-        let inv_su = has_upper / (has_upper * w[row] + (one - has_upper));
-        let inv_sl = has_lower / (has_lower * (row_range[row] - w[row]) + (one - has_lower));
-
-        // `E` is zero for an equality row and for a free row.
-        let has_slack = row_has_slack[row];
-        let e = has_slack / (v[row] * inv_su + q[row] * inv_sl + (one - has_slack));
-        let beta = mu * (inv_su - inv_sl) - y[row];
-
-        work_inv_su[row] = inv_su;
-        work_inv_sl[row] = inv_sl;
-        work_e[row] = e;
-        work_beta[row] = beta;
-        work_diag[row] = e + free * T::splat(FREE_ROW_DIAGONAL);
-        rhs[row] = (a.row_dot(row, tmp) + e * beta - rhs[row]) * (one - free);
-    }
-
-    //   2. Compute decomposition of normal matrix
-    normal_matrix_cholesky_decomposition(a, &factor.a_norm, &factor.l_decomp, x, z, work_diag, &factor.l, l_data);
-
-    //   3. Solve system directly
-    cholesky_solve(num_rows, &factor.l, &factor.lt, l_data, rhs, dy);
-
-    // The largest step is limited by the variable that would first reach zero.
-    let mut theta = zero;
-
-    // Calculate dx and dz
-    //     dx = (c - AT.dot(y) - AT.dot(dy) + mu/x)*x/z
-    //     dz = (mu - z*dx)/x - z
-    for row in 0..num_rows {
-        dy[row] = dy[row] * (one - row_free[row]);
-    }
-    for col in 0..num_cols {
-        let mut aty = zero;
-        let mut atdy = zero;
-        for index in at.indptr[col]..at.indptr[col + 1] {
-            let row = at.indices[index];
-            aty += at.data[index] * y[row];
-            atdy += at.data[index] * dy[row];
+    let mut rd_sq = zero;
+    let mut c_sq = zero;
+    let mut aty_z_sq = zero;
+    let mut pobj = zero;
+    let mut gap = zero;
+    let mut x_sq = zero;
+    let mut z_sq = zero;
+    {
+        let tmp = &mut work.tmp[..num_cols];
+        let rd = &mut work.rd[..num_cols];
+        matrix_vector_product(at, vars.y, tmp);
+        for col in 0..num_cols {
+            let aty_z = tmp[col] - vars.z[col];
+            let r = c[col] - aty_z;
+            rd[col] = r;
+            rd_sq += r * r;
+            c_sq += c[col] * c[col];
+            aty_z_sq += aty_z * aty_z;
+            pobj += c[col] * vars.x[col];
+            gap += vars.x[col] * vars.z[col];
+            x_sq += vars.x[col] * vars.x[col];
+            z_sq += vars.z[col] * vars.z[col];
         }
-
-        dx[col] = (c[col] - aty - atdy + mu / x[col]) * x[col] / z[col];
-        dz[col] = (mu - z[col] * dx[col]) / x[col] - z[col];
-
-        theta = theta.max(-dx[col] / x[col]).max(-dz[col] / z[col]);
     }
 
-    // Calculate dw, dv and dq
-    //     dw = E (beta - dy)
-    //     dv = mu/s_u - v - v dw/s_u
-    //     dq = mu/s_l - q + q dw/s_l
+    let mut dobj = zero;
+    let mut w_sq = zero;
+    let mut y_sq = zero;
     for row in 0..num_rows {
-        let has_upper = row_has_upper[row];
-        let has_lower = row_has_lower[row];
-        let inv_su = work_inv_su[row];
-        let inv_sl = work_inv_sl[row];
-
-        dw[row] = work_e[row] * (work_beta[row] - dy[row]);
-        dv[row] = mu * inv_su - v[row] - v[row] * dw[row] * inv_su;
-        dq[row] = mu * inv_sl - q[row] + q[row] * dw[row] * inv_sl;
-
-        theta = theta
-            .max(-dw[row] * inv_su)
-            .max(dw[row] * inv_sl)
-            .max(-dv[row] * has_upper / (v[row] + (one - has_upper)))
-            .max(-dq[row] * has_lower / (q[row] + (one - has_lower)));
+        gap += rows.has_upper[row] * vars.w[row] * vars.v[row] + rows.has_lower[row] * vars.t[row] * vars.q[row];
+        dobj += rows.b[row] * vars.y[row] + rows.range[row] * vars.q[row];
+        w_sq += vars.w[row] * vars.w[row];
+        y_sq += vars.y[row] * vars.y[row];
     }
+    let mu = gap / num_pairs;
 
-    let theta = (T::splat(0.9995) / theta).min(one);
-    // Take no step in lanes that have converged.
-    let theta = T::from_fn(|lane| {
-        if converged & (1 << lane) != 0 {
-            0.0
+    // Test each lane that has not stopped.
+    let norm_b = b_sq.sqrt();
+    let norm_c = c_sq.sqrt();
+    let rel_primal = rp_sq.sqrt() / (one + norm_b);
+    let rel_dual = rd_sq.sqrt() / (one + norm_c);
+    let rel_gap = gap / (one + pobj.abs());
+    let primal_size = (x_sq + w_sq).sqrt();
+    let dual_size = (y_sq + z_sq).sqrt();
+    let ax_w = ax_w_sq.sqrt();
+    let aty_z = aty_z_sq.sqrt();
+
+    let mut outcomes = [None; MAX_LANES];
+    let mut stopped = done;
+    // The lanes whose iterate is the best so far, and those to be returned to their best.
+    let mut improved = 0u32;
+    let mut restore = 0u32;
+
+    for (lane, outcome) in outcomes.iter_mut().enumerate().take(T::LANES) {
+        if done & (1 << lane) != 0 {
+            continue;
+        }
+        let rel_primal = rel_primal.lane(lane);
+        let rel_dual = rel_dual.lane(lane);
+        let rel_gap = rel_gap.lane(lane);
+        let pobj = pobj.lane(lane);
+        let dobj = dobj.lane(lane);
+        let primal_size = primal_size.lane(lane);
+        let dual_size = dual_size.lane(lane);
+
+        let merit = (rel_primal / tolerances.primal_feasibility)
+            .max(rel_dual / tolerances.dual_feasibility)
+            .max(rel_gap / tolerances.optimality);
+        let finite = [merit, pobj, dobj, primal_size, dual_size]
+            .iter()
+            .all(|v| v.is_finite());
+
+        // Only an iterate that is already feasible to the acceptable level can be stalled. Before
+        // then the merit may fall slowly while the solve is still making progress.
+        let feasible = rel_primal <= ACCEPTABLE_MULTIPLE * tolerances.primal_feasibility
+            && rel_dual <= ACCEPTABLE_MULTIPLE * tolerances.dual_feasibility;
+        let best_merit = progress.best_merit[lane];
+        if !finite || (feasible && merit >= PROGRESS_FRACTION * best_merit) {
+            progress.stalled[lane] += 1;
         } else {
-            theta.lane(lane)
+            progress.stalled[lane] = 0;
         }
-    });
+        if finite && merit < best_merit {
+            progress.best_merit[lane] = merit;
+            improved |= 1 << lane;
+        }
 
+        *outcome = if finite && merit <= 1.0 {
+            Some(LpOutcome::Optimal)
+        } else if finite
+            && rel_primal > tolerances.primal_feasibility
+            && dual_size * RAY_TOLERANCE > 1.0 + norm_c.lane(lane)
+            && dobj < -RAY_TOLERANCE * dual_size
+            && aty_z.lane(lane) < RAY_TOLERANCE * dual_size
+        {
+            // The duals approach a ray `(y, z)` with `A^T y = z >= 0` and `b.y + k.q < 0`,
+            // which shows no primal point is feasible.
+            Some(LpOutcome::PrimalInfeasible)
+        } else if finite
+            && rel_dual > tolerances.dual_feasibility
+            && primal_size * RAY_TOLERANCE > 1.0 + norm_b.lane(lane)
+            && pobj > RAY_TOLERANCE * primal_size
+            && ax_w.lane(lane) < RAY_TOLERANCE * primal_size
+        {
+            // The primal variables approach a ray `(x, w)` with `Ax + w = 0` and `c.x > 0`,
+            // along which the objective grows without limit.
+            Some(LpOutcome::DualInfeasible)
+        } else if !finite || progress.stalled[lane] >= STALL_LIMIT {
+            // No more progress can be made; the best iterate is the answer if it is good enough.
+            if progress.best_merit[lane] <= ACCEPTABLE_MULTIPLE {
+                restore |= 1 << lane;
+                Some(LpOutcome::Optimal)
+            } else {
+                Some(LpOutcome::NumericalError)
+            }
+        } else {
+            None
+        };
+
+        if outcome.is_some() {
+            stopped |= 1 << lane;
+        }
+    }
+
+    // Keep the best iterate of each lane, and return to it the lanes that need it.
+    if improved != 0 || restore != 0 {
+        let improved = T::from_fn(|lane| if improved & (1 << lane) != 0 { 1.0 } else { 0.0 });
+        let restore = T::from_fn(|lane| if restore & (1 << lane) != 0 { 1.0 } else { 0.0 });
+        for (best, x) in progress.best_x.iter_mut().zip(vars.x.iter_mut()) {
+            *best = improved.select_le(zero, *best, *x);
+            *x = restore.select_le(zero, *x, *best);
+        }
+    }
+
+    if stopped.count_ones() as usize == T::LANES {
+        return outcomes;
+    }
+    // Zero in the lanes that have stopped.
+    let active = T::from_fn(|lane| if stopped & (1 << lane) != 0 { 0.0 } else { 1.0 });
+
+    // Factorise the normal matrix.
+    {
+        let d = &mut work.d[..num_cols];
+        let inv_x = &mut work.inv_x[..num_cols];
+        let inv_z = &mut work.inv_z[..num_cols];
+        for col in 0..num_cols {
+            inv_x[col] = one / vars.x[col];
+            inv_z[col] = one / vars.z[col];
+            d[col] = one / (vars.z[col] * inv_x[col] + T::splat(PRIMAL_REGULARISATION));
+        }
+        let e = &mut work.e[..num_rows];
+        let diag = &mut work.diag[..num_rows];
+        let inv_su = &mut work.inv_su[..num_rows];
+        let inv_sl = &mut work.inv_sl[..num_rows];
+        let inv_v = &mut work.inv_v[..num_rows];
+        let inv_q = &mut work.inv_q[..num_rows];
+        for row in 0..num_rows {
+            let has_upper = rows.has_upper[row];
+            let has_lower = rows.has_lower[row];
+            let has_slack = rows.has_slack[row];
+
+            // Where a bound is absent its distance is replaced by one, so the division is safe.
+            inv_su[row] = has_upper / (has_upper * vars.w[row] + (one - has_upper));
+            inv_sl[row] = has_lower / (has_lower * vars.t[row] + (one - has_lower));
+            inv_v[row] = has_upper / (has_upper * vars.v[row] + (one - has_upper));
+            inv_q[row] = has_lower / (has_lower * vars.q[row] + (one - has_lower));
+            // `E` is zero for an equality row and for a free row.
+            e[row] = has_slack / (vars.v[row] * inv_su[row] + vars.q[row] * inv_sl[row] + (one - has_slack));
+            diag[row] = e[row] + rows.free[row] * T::splat(FREE_ROW_DIAGONAL);
+        }
+    }
+    normal_matrix_cholesky_decomposition(
+        a,
+        &factor.a_norm,
+        &factor.l_decomp,
+        &work.d[..num_cols],
+        &work.diag[..num_rows],
+        &factor.l,
+        l_data,
+    );
+
+    // The predictor: the affine direction, which aims for complementarity products of zero.
     for col in 0..num_cols {
-        x[col] += theta * dx[col];
-        z[col] += theta * dz[col];
+        work.rxz[col] = -vars.x[col] * vars.z[col];
     }
     for row in 0..num_rows {
-        w[row] += theta * dw[row];
-        v[row] += theta * dv[row];
-        q[row] += theta * dq[row];
-        // The dual of a row with a slack is `v - q`; an equality row's dual is free.
-        let has_slack = row_has_slack[row];
-        y[row] = has_slack * (v[row] - q[row]) + (one - has_slack) * (y[row] + theta * dy[row]);
+        work.rv[row] = -rows.has_upper[row] * vars.w[row] * vars.v[row];
+        work.rq[row] = -rows.has_lower[row] * vars.t[row] * vars.q[row];
+    }
+    let (primal_limit, dual_limit) = solve_direction(a, at, factor, l_data, &rows, &vars, work, &mut affine);
+    let alpha_p = step_length(primal_limit, one);
+    let alpha_d = step_length(dual_limit, one);
+
+    // The centring parameter is chosen from how far the affine step would reduce the gap.
+    let mut gap_affine = zero;
+    for col in 0..num_cols {
+        gap_affine += (vars.x[col] + alpha_p * affine.x[col]) * (vars.z[col] + alpha_d * affine.z[col]);
+    }
+    for row in 0..num_rows {
+        let s_u = vars.w[row] + alpha_p * affine.w[row];
+        let s_l = vars.t[row] + alpha_p * affine.t[row];
+        gap_affine += rows.has_upper[row] * s_u * (vars.v[row] + alpha_d * affine.v[row])
+            + rows.has_lower[row] * s_l * (vars.q[row] + alpha_d * affine.q[row]);
+    }
+    // The gap can underflow to zero in a lane that cannot be solved; avoid dividing by it.
+    let ratio = gap_affine / gap.max(T::splat(f64::MIN_POSITIVE));
+    let sigma_mu = (ratio * ratio * ratio).min(one) * mu;
+
+    // The corrector: aims for complementarity products of `sigma mu`, and corrects for the
+    // second-order terms the affine direction left out.
+    for col in 0..num_cols {
+        work.rxz[col] = sigma_mu - vars.x[col] * vars.z[col] - affine.x[col] * affine.z[col];
+    }
+    for row in 0..num_rows {
+        work.rv[row] = rows.has_upper[row] * (sigma_mu - vars.w[row] * vars.v[row] - affine.w[row] * affine.v[row]);
+        work.rq[row] = rows.has_lower[row] * (sigma_mu - vars.t[row] * vars.q[row] - affine.t[row] * affine.q[row]);
+    }
+    let (primal_limit, dual_limit) = solve_direction(a, at, factor, l_data, &rows, &vars, work, &mut delta);
+    let eta = T::splat(STEP_FRACTION);
+    let mut alpha_p = step_length(primal_limit, eta);
+    let mut alpha_d = step_length(dual_limit, eta);
+
+    // Mehrotra's correction can point into the boundary when some complementarity products are
+    // far below the others, and the step then stalls. Where the step is short, try a more
+    // centred direction without the correction, and take whichever goes further.
+    let shortest = alpha_p.min(alpha_d);
+    let short = (0..T::LANES).any(|lane| stopped & (1 << lane) == 0 && shortest.lane(lane) < SHORT_STEP);
+    if short {
+        let centring = (sigma_mu / mu).max(T::splat(SAFE_CENTRING)) * mu;
+        for col in 0..num_cols {
+            work.rxz[col] = centring - vars.x[col] * vars.z[col];
+        }
+        for row in 0..num_rows {
+            work.rv[row] = rows.has_upper[row] * (centring - vars.w[row] * vars.v[row]);
+            work.rq[row] = rows.has_lower[row] * (centring - vars.t[row] * vars.q[row]);
+        }
+        // The affine direction is no longer needed, so its buffers hold the new direction.
+        let (primal_limit, dual_limit) = solve_direction(a, at, factor, l_data, &rows, &vars, work, &mut affine);
+        let safe_p = step_length(primal_limit, eta);
+        let safe_d = step_length(dual_limit, eta);
+        // One where the lane's own step was short and the centred direction goes further, so
+        // that each lane takes the same step as it would if solved on its own.
+        let use_safe = T::from_fn(|lane| {
+            let shortest = shortest.lane(lane);
+            let safe = safe_p.lane(lane).min(safe_d.lane(lane));
+            if shortest < SHORT_STEP && safe > shortest {
+                1.0
+            } else {
+                0.0
+            }
+        });
+        let pick = |corrected: &mut [T], safe: &[T]| {
+            for (corrected, &safe) in corrected.iter_mut().zip(safe) {
+                *corrected = use_safe.select_le(zero, *corrected, safe);
+            }
+        };
+        pick(delta.x, affine.x);
+        pick(delta.z, affine.z);
+        pick(delta.y, affine.y);
+        pick(delta.w, affine.w);
+        pick(delta.t, affine.t);
+        pick(delta.v, affine.v);
+        pick(delta.q, affine.q);
+        alpha_p = use_safe.select_le(zero, alpha_p, safe_p);
+        alpha_d = use_safe.select_le(zero, alpha_d, safe_d);
     }
 
-    converged
+    if stopped != 0 {
+        // A lane that has stopped takes no step. Its direction may not be finite, so a step of
+        // zero length is not enough on its own: zero times infinity is NaN.
+        let alpha_p = active.select_le(zero, zero, alpha_p);
+        let alpha_d = active.select_le(zero, zero, alpha_d);
+        for values in [
+            &mut *delta.x,
+            &mut *delta.z,
+            &mut *delta.y,
+            &mut *delta.w,
+            &mut *delta.t,
+            &mut *delta.v,
+            &mut *delta.q,
+        ] {
+            for value in values.iter_mut() {
+                *value = active.select_le(zero, zero, *value);
+            }
+        }
+        take_step(&rows, &mut vars, &delta, alpha_p, alpha_d);
+    } else {
+        take_step(&rows, &mut vars, &delta, alpha_p, alpha_d);
+    }
+
+    outcomes
 }
 
-/// Set the starting point of the path for the given rows.
-pub fn normal_eqn_init<T: Lanes>(rows: &RowData<T>, path: &mut PathData<T>) {
+/// The length of a step that goes `fraction` of the way to the boundary, or the whole step if
+/// that is shorter, given the reciprocal `limit` of the step that reaches the boundary.
+///
+/// This is `min(1, fraction / limit)`, written so that a limit of zero, or of negative zero,
+/// gives one rather than dividing by zero.
+fn step_length<T: Lanes>(limit: T, fraction: T) -> T {
+    fraction / limit.max(fraction)
+}
+
+/// Move the primal variables `alpha_p` and the dual variables `alpha_d` along `delta`.
+fn take_step<T: Lanes>(rows: &Rows<T>, vars: &mut Vars<T>, delta: &Vars<T>, alpha_p: T, alpha_d: T) {
     let one = T::splat(1.0);
-    let initial = T::splat(INITIAL_VALUE);
+    for col in 0..vars.x.len() {
+        vars.x[col] += alpha_p * delta.x[col];
+        vars.z[col] += alpha_d * delta.z[col];
+    }
+    for row in 0..vars.w.len() {
+        vars.w[row] += alpha_p * delta.w[row];
+        vars.t[row] += alpha_p * delta.t[row];
+        vars.v[row] += alpha_d * delta.v[row];
+        vars.q[row] += alpha_d * delta.q[row];
+        // The dual of a row with a slack is `v - q`; an equality row's dual is free.
+        let has_slack = rows.has_slack[row];
+        vars.y[row] =
+            has_slack * (vars.v[row] - vars.q[row]) + (one - has_slack) * (vars.y[row] + alpha_d * delta.y[row]);
+    }
+}
+
+/// Set the starting point of the path for the given rows and objective.
+///
+/// Every variable that must be positive starts at the same value in each lane: the geometric
+/// mean of `1 + || b ||` and `1 + || c ||`, in the infinity norm. This puts the start near the
+/// scale of both the primal and the dual solutions, and keeps the complementarity products
+/// balanced.
+pub fn normal_eqn_init<T: Lanes>(rows: &RowData<T>, c: &[T], path: &mut PathData<T>) {
+    let zero = T::splat(0.0);
+    let one = T::splat(1.0);
+
+    let norm_b = rows.b.iter().fold(zero, |norm, b| norm.max(b.abs()));
+    let norm_c = c.iter().fold(zero, |norm, c| norm.max(c.abs()));
+    let initial = ((one + norm_b) * (one + norm_c)).sqrt();
 
     path.x.fill(initial);
     path.z.fill(initial);
@@ -634,6 +1060,7 @@ pub fn normal_eqn_init<T: Lanes>(rows: &RowData<T>, path: &mut PathData<T>) {
         // midway where a row with both bounds is narrower than that.
         let from_upper = ranged * initial.min(rows.range[row] * T::splat(0.5)) + (one - ranged) * initial;
         path.w[row] = has_upper * from_upper - (one - has_upper) * has_lower * initial;
+        path.t[row] = has_lower * (rows.range[row] - path.w[row]);
 
         path.v[row] = has_upper * initial;
         path.q[row] = has_lower * initial;

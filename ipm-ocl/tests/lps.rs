@@ -68,7 +68,7 @@ fn fixtures_match_reference_objective() {
 
         for lp in 0..num_lps {
             assert!(
-                solution.status[lp].converged,
+                solution.status[lp].converged(),
                 "{}: program {lp} did not converge",
                 batch.name
             );

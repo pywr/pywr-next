@@ -90,7 +90,7 @@ fn report_iterations(fixtures: &[LpBatch]) {
             let solution = solver.solve(&group.lower, &group.upper, &group.c, &tolerances, MAX_ITERATIONS);
             for status in &solution.status[..group.num_lps] {
                 iterations.push(status.iterations);
-                failures += usize::from(!status.converged);
+                failures += usize::from(!status.converged());
             }
         }
 

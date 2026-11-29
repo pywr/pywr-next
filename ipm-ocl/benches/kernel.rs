@@ -112,7 +112,7 @@ fn bench_kernel(c: &mut Criterion) {
             solution.status.iter().map(|s| s.iterations).min().unwrap(),
             total as f64 / solution.status.len() as f64,
             solution.status.iter().map(|s| s.iterations).max().unwrap(),
-            solution.status.iter().filter(|s| !s.converged).count(),
+            solution.status.iter().filter(|s| !s.converged()).count(),
         );
     }
 

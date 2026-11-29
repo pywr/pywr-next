@@ -16,8 +16,8 @@ default = ["pyo3"]
 clp = ["dep:coin-or-sys", "coin-or-sys/clp"]
 cbc = ["dep:coin-or-sys", "coin-or-sys/cbc"]
 highs = ["dep:highs-sys"]
-ipm-ocl = ["dep:ipm-ocl", "dep:ocl"]
-ipm-simd = ["dep:ipm-simd", "dep:wide"]
+ipm-ocl = ["dep:ipm-common", "dep:ipm-ocl", "dep:ocl"]
+ipm-simd = ["dep:ipm-common", "dep:ipm-simd", "dep:wide"]
 microlp = ["dep:microlp"]
 pyo3 = ["dep:pyo3", "dep:ahash", "arrow/pyarrow"]
 # File formats
@@ -35,6 +35,7 @@ csv = { workspace = true }
 float-cmp = { workspace = true }
 hdf5-metno = { workspace = true, optional = true }
 highs-sys = { workspace = true, optional = true }
+ipm-common = { path = "../ipm-common", optional = true }
 ipm-ocl = { path = "../ipm-ocl", optional = true }
 ipm-simd = { path = "../ipm-simd", optional = true }
 jiff = { workspace = true }
