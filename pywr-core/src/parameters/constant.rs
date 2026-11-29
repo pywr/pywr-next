@@ -2,9 +2,9 @@ use crate::network::ResolutionMaps;
 use crate::parameters::errors::{ConstCalculationError, ParameterSetupError};
 use crate::parameters::{
     ActivationFunction, BuiltParameter, ConstParameter, MaybeBuiltParameter, Parameter, ParameterBuildError,
-    ParameterBuilder, ParameterMeta, ParameterName, ParameterState, VariableConfig, VariableParameter,
-    VariableParameterError, VariableParameterValues, downcast_internal_state_mut, downcast_internal_state_ref,
-    downcast_variable_config_ref, try_downcast_variable_config_ref,
+    ParameterBuilder, ParameterMeta, ParameterName, ParameterState, VariableConfig, VariableDescription,
+    VariableParameter, VariableParameterError, VariableParameterValues, downcast_internal_state_mut,
+    downcast_internal_state_ref, downcast_variable_config_ref, try_downcast_variable_config_ref,
 };
 use crate::scenario::ScenarioIndex;
 use crate::state::ConstParameterValues;
@@ -79,6 +79,13 @@ impl VariableParameter for ConstantParameter {
 
     fn size(&self, _variable_config: &dyn VariableConfig) -> (usize, usize) {
         (1, 0)
+    }
+
+    fn describe(&self, _variable_config: &dyn VariableConfig) -> VariableDescription {
+        VariableDescription {
+            f64_labels: vec!["value".to_string()],
+            ..Default::default()
+        }
     }
 
     fn set_variables(

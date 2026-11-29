@@ -55,7 +55,26 @@ pub struct NamedVariableConfig {
     /// The name of the network the parameter belongs to. This is required for a multi-network
     /// model, and must not be given for a single-network model.
     pub network: Option<String>,
+    /// The names of the groups of related variables this variable belongs to.
+    ///
+    /// Variables that share a group name are related. Groups are information for users and
+    /// optimisation tools, and do not change how the variable is applied. Each name must be
+    /// non-empty and may only be listed once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
+    /// A description of what the variable controls.
+    pub description: Option<String>,
     pub config: VariableConfig,
+}
+
+#[cfg(feature = "core")]
+impl NamedVariableConfig {
+    pub(crate) fn metadata(&self) -> pywr_core::network_variable_config::VariableMetadata {
+        pywr_core::network_variable_config::VariableMetadata {
+            groups: self.groups.clone(),
+            description: self.description.clone(),
+        }
+    }
 }
 
 #[cfg(test)]

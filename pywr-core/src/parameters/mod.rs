@@ -677,8 +677,16 @@ fn downcast_internal_state_ref<T: 'static>(internal_state: &Option<Box<dyn Param
 /// Configuration of how a [`VariableParameter`] is varied.
 ///
 /// Each variable parameter downcasts the config to the concrete type it supports. Implement this
-/// trait (it has no methods) for any type to be used as a variable config.
-pub trait VariableConfig: Any + Send + Sync {}
+/// trait for any type to be used as a variable config.
+pub trait VariableConfig: Any + Send + Sync {
+    /// A short name of the config type, used to describe a variable (e.g. `"MonthlyProfile"`).
+    ///
+    /// The default is the name of the Rust type without its module path.
+    fn config_type(&self) -> &'static str {
+        let name = std::any::type_name::<Self>();
+        name.rsplit("::").next().unwrap_or(name)
+    }
+}
 
 /// Helper function to downcast to variable config and print a helpful panic message if this fails.
 pub fn downcast_variable_config_ref<T: 'static>(variable_config: &dyn VariableConfig) -> &T {
@@ -1383,6 +1391,58 @@ pub struct VariableParameterValues {
     pub u64: Vec<u64>,
 }
 
+/// A description of the values of a variable parameter.
+///
+/// There is a label for each f64 and u64 value, in the order of the values. Values that describe one
+/// thing, such as the value and day of year of an RBF profile point, are linked by a [`ValueLink`],
+/// which can pair values across the f64 and u64 values.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
+pub struct VariableDescription {
+    pub f64_labels: Vec<String>,
+    pub u64_labels: Vec<String>,
+    pub links: Vec<ValueLink>,
+}
+
+impl VariableDescription {
+    /// A description that labels the values by their index, with no links.
+    pub fn indexed((size_f64, size_u64): (usize, usize)) -> Self {
+        Self {
+            f64_labels: (0..size_f64).map(|i| i.to_string()).collect(),
+            u64_labels: (0..size_u64).map(|i| i.to_string()).collect(),
+            links: Vec::new(),
+        }
+    }
+
+    /// Shift the positions of the links by the given offsets.
+    pub(crate) fn shift_links(&mut self, offset_f64: usize, offset_u64: usize) {
+        for link in &mut self.links {
+            link.f64.iter_mut().for_each(|i| *i += offset_f64);
+            link.u64.iter_mut().for_each(|i| *i += offset_u64);
+        }
+    }
+}
+
+/// Values of a variable parameter that describe one thing, such as an RBF profile point.
+///
+/// `f64` and `u64` are the positions of the linked values.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[non_exhaustive]
+pub struct ValueLink {
+    pub name: String,
+    pub f64: Vec<usize>,
+    pub u64: Vec<usize>,
+}
+
+impl ValueLink {
+    pub fn new(name: &str, f64: Vec<usize>, u64: Vec<usize>) -> Self {
+        Self {
+            name: name.to_string(),
+            f64,
+            u64,
+        }
+    }
+}
+
 /// A parameter that can be optimised.
 ///
 /// This trait is used to allow parameter's internal values to be accessed and altered by
@@ -1400,6 +1460,14 @@ pub trait VariableParameter {
     fn validate_config(&self, variable_config: &dyn VariableConfig) -> Result<(), VariableParameterError>;
     /// Return the number of variables required
     fn size(&self, variable_config: &dyn VariableConfig) -> (usize, usize);
+    /// Describe the variable values: a label for each value, and links between values that
+    /// belong together.
+    ///
+    /// The number of labels must match [`Self::size`]. The default labels the values by their
+    /// index, with no links.
+    fn describe(&self, variable_config: &dyn VariableConfig) -> VariableDescription {
+        VariableDescription::indexed(self.size(variable_config))
+    }
     /// Apply new variable values to the parameter's state
     fn set_variables(
         &self,

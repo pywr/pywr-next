@@ -2,6 +2,8 @@
   "variables": [
     {
       "name": "demand",
+      "groups": ["demands"],
+      "description": "The demand of the output",
       "config": {
         "type": "ActivationFunction",
         "activation": {

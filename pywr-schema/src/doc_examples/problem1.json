@@ -13,6 +13,8 @@
     },
     {
       "name": "my-monthly-profile",
+      "groups": ["profiles"],
+      "description": "Demand profile for each month",
       "config": {
         "type": "MonthlyProfile",
         "upper_bounds": [10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0]
@@ -20,6 +22,7 @@
     },
     {
       "name": "my-interpolated-profile",
+      "groups": ["profiles"],
       "config": {
         "type": "RbfProfile",
         "days_of_year_range": 30,

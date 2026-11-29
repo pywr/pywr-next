@@ -70,7 +70,11 @@ impl ActivationFunction {
     }
 }
 
-impl VariableConfig for ActivationFunction {}
+impl VariableConfig for ActivationFunction {
+    fn config_type(&self) -> &'static str {
+        "ActivationFunction"
+    }
+}
 
 #[cfg(test)]
 mod tests {

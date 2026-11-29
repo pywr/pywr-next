@@ -15,12 +15,12 @@ use log::info;
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyTuple, PyType};
+use pyo3::types::{PyDict, PySlice, PyTuple, PyType};
 use pywr_core::models::{
     Model, ModelResult, ModelTimings, MultiNetworkModel, MultiNetworkModelResult, MultiNetworkModelTimings,
 };
 use pywr_core::network::NetworkResult;
-use pywr_core::network_variable_config::NetworkVariableConfigError;
+use pywr_core::network_variable_config::{NetworkVariableConfigError, VariableInfo};
 use pywr_core::parameters::VariableParameterValues;
 use pywr_core::parameters::{ParameterInfo, PyScenarioIndex, PyTimestep};
 use pywr_core::problem::{Constraint, Evaluation, ModelProblem, MultiNetworkModelProblem, ObjectiveSense};
@@ -655,6 +655,182 @@ fn bounds_py(bounds: Result<VariableParameterValues, NetworkVariableConfigError>
     Ok((bounds.f64, bounds.u64))
 }
 
+/// Values of a variable that describe one thing, such as an RBF profile point.
+#[pyclass(name = "ValueLink", frozen)]
+struct PyValueLink {
+    name: String,
+    f64: Vec<usize>,
+    u64: Vec<usize>,
+}
+
+#[pymethods]
+impl PyValueLink {
+    /// The name of the thing the values describe, such as `"point[0]"`.
+    #[getter]
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The positions of the linked values in the problem's f64 values.
+    #[getter]
+    fn f64(&self) -> Vec<usize> {
+        self.f64.clone()
+    }
+
+    /// The positions of the linked values in the problem's u64 values.
+    #[getter]
+    fn u64(&self) -> Vec<usize> {
+        self.u64.clone()
+    }
+
+    fn __repr__(&self) -> String {
+        format!("<ValueLink {} f64={:?} u64={:?}>", self.name, self.f64, self.u64)
+    }
+}
+
+/// A variable of an optimisation problem, and the position of its values.
+#[pyclass(name = "ProblemVariable", frozen)]
+struct PyProblemVariable {
+    info: VariableInfo,
+}
+
+#[pymethods]
+impl PyProblemVariable {
+    /// The name of the variable parameter.
+    #[getter]
+    fn name(&self) -> &str {
+        &self.info.parameter
+    }
+
+    /// The name of the network the parameter belongs to, or `None` for a single-network model.
+    #[getter]
+    fn network(&self) -> Option<&str> {
+        self.info.network.as_deref()
+    }
+
+    /// The type of the variable config, such as `"MonthlyProfile"`.
+    #[getter]
+    fn config_type(&self) -> &str {
+        self.info.config_type
+    }
+
+    /// The names of the groups of related variables this variable belongs to.
+    #[getter]
+    fn groups(&self) -> Vec<String> {
+        self.info.metadata.groups.clone()
+    }
+
+    /// A description of what the variable controls, if one was given.
+    #[getter]
+    fn description(&self) -> Option<&str> {
+        self.info.metadata.description.as_deref()
+    }
+
+    /// The positions of the variable's values in the problem's f64 values.
+    #[getter]
+    fn f64<'py>(&self, py: Python<'py>) -> Bound<'py, PySlice> {
+        PySlice::new(py, self.info.f64.start as isize, self.info.f64.end as isize, 1)
+    }
+
+    /// The positions of the variable's values in the problem's u64 values.
+    #[getter]
+    fn u64<'py>(&self, py: Python<'py>) -> Bound<'py, PySlice> {
+        PySlice::new(py, self.info.u64.start as isize, self.info.u64.end as isize, 1)
+    }
+
+    /// A label for each of the variable's f64 values, such as `"Jan"` or `"point[0].value"`.
+    #[getter]
+    fn f64_labels(&self) -> Vec<String> {
+        self.info.values.f64_labels.clone()
+    }
+
+    /// A label for each of the variable's u64 values, such as `"point[0].day"`.
+    #[getter]
+    fn u64_labels(&self) -> Vec<String> {
+        self.info.values.u64_labels.clone()
+    }
+
+    /// The links between the variable's values that describe one thing.
+    #[getter]
+    fn links(&self) -> Vec<PyValueLink> {
+        self.info
+            .values
+            .links
+            .iter()
+            .map(|link| PyValueLink {
+                name: link.name.clone(),
+                f64: link.f64.clone(),
+                u64: link.u64.clone(),
+            })
+            .collect()
+    }
+
+    fn __repr__(&self) -> String {
+        match &self.info.network {
+            Some(network) => format!(
+                "<ProblemVariable {}/{} ({})>",
+                network, self.info.parameter, self.info.config_type
+            ),
+            None => format!("<ProblemVariable {} ({})>", self.info.parameter, self.info.config_type),
+        }
+    }
+}
+
+fn describe_py(infos: Result<Vec<VariableInfo>, NetworkVariableConfigError>) -> PyResult<Vec<VariableInfo>> {
+    infos.map_err(|e| PyRuntimeError::new_err(format!("{:?}", anyhow!(e))))
+}
+
+fn problem_variables_py(
+    infos: Result<Vec<VariableInfo>, NetworkVariableConfigError>,
+) -> PyResult<Vec<PyProblemVariable>> {
+    Ok(describe_py(infos)?
+        .into_iter()
+        .map(|info| PyProblemVariable { info })
+        .collect())
+}
+
+fn labels_f64_py(infos: Result<Vec<VariableInfo>, NetworkVariableConfigError>) -> PyResult<Vec<String>> {
+    Ok(describe_py(infos)?
+        .iter()
+        .flat_map(|info| info.flat_f64_labels())
+        .collect())
+}
+
+fn labels_u64_py(infos: Result<Vec<VariableInfo>, NetworkVariableConfigError>) -> PyResult<Vec<String>> {
+    Ok(describe_py(infos)?
+        .iter()
+        .flat_map(|info| info.flat_u64_labels())
+        .collect())
+}
+
+/// A dictionary from each group name to the variables in it, in the order the groups first appear.
+fn variable_groups_py<'py>(
+    py: Python<'py>,
+    infos: Result<Vec<VariableInfo>, NetworkVariableConfigError>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let mut groups: Vec<(String, Vec<PyProblemVariable>)> = Vec::new();
+
+    for info in describe_py(infos)? {
+        for group in &info.metadata.groups {
+            let variable = PyProblemVariable { info: info.clone() };
+            match groups.iter_mut().find(|(name, _)| name == group) {
+                Some((_, variables)) => variables.push(variable),
+                None => groups.push((group.clone(), vec![variable])),
+            }
+        }
+    }
+
+    let dict = PyDict::new(py);
+    for (name, variables) in groups {
+        dict.set_item(name, variables)?;
+    }
+    Ok(dict)
+}
+
+fn describe_json_py(infos: Result<Vec<VariableInfo>, NetworkVariableConfigError>) -> PyResult<String> {
+    serde_json::to_string_pretty(&describe_py(infos)?).map_err(|e| PyRuntimeError::new_err(format!("{:?}", anyhow!(e))))
+}
+
 fn sense_py(sense: ObjectiveSense) -> &'static str {
     match sense {
         ObjectiveSense::Minimise => "Minimise",
@@ -680,6 +856,36 @@ impl PyModelProblem {
     /// The upper bounds of the f64 and u64 variable values.
     fn upper_bounds(&self) -> PyResult<(Vec<f64>, Vec<u64>)> {
         bounds_py(self.inner.upper_bounds())
+    }
+
+    /// The problem's variables, in the order of their values.
+    #[getter]
+    fn variables(&self) -> PyResult<Vec<PyProblemVariable>> {
+        problem_variables_py(self.inner.describe_variables())
+    }
+
+    /// A label for each f64 value, of the form `name[label]`.
+    #[getter]
+    fn labels_f64(&self) -> PyResult<Vec<String>> {
+        labels_f64_py(self.inner.describe_variables())
+    }
+
+    /// A label for each u64 value, of the form `name[label]`.
+    #[getter]
+    fn labels_u64(&self) -> PyResult<Vec<String>> {
+        labels_u64_py(self.inner.describe_variables())
+    }
+
+    /// A dictionary from each group name to the variables in that group.
+    fn variable_groups<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        variable_groups_py(py, self.inner.describe_variables())
+    }
+
+    /// The description of the problem's variables as a JSON string.
+    ///
+    /// The JSON mirrors the variable descriptions and its format is not yet stable.
+    fn describe_json(&self) -> PyResult<String> {
+        describe_json_py(self.inner.describe_variables())
     }
 
     /// The names of the outputs used as objectives.
@@ -780,6 +986,36 @@ impl PyMultiNetworkModelProblem {
     /// The upper bounds of the f64 and u64 variable values.
     fn upper_bounds(&self) -> PyResult<(Vec<f64>, Vec<u64>)> {
         bounds_py(self.inner.upper_bounds())
+    }
+
+    /// The problem's variables, in the order of their values.
+    #[getter]
+    fn variables(&self) -> PyResult<Vec<PyProblemVariable>> {
+        problem_variables_py(self.inner.describe_variables())
+    }
+
+    /// A label for each f64 value, of the form `name[label]`.
+    #[getter]
+    fn labels_f64(&self) -> PyResult<Vec<String>> {
+        labels_f64_py(self.inner.describe_variables())
+    }
+
+    /// A label for each u64 value, of the form `name[label]`.
+    #[getter]
+    fn labels_u64(&self) -> PyResult<Vec<String>> {
+        labels_u64_py(self.inner.describe_variables())
+    }
+
+    /// A dictionary from each group name to the variables in that group.
+    fn variable_groups<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        variable_groups_py(py, self.inner.describe_variables())
+    }
+
+    /// The description of the problem's variables as a JSON string.
+    ///
+    /// The JSON mirrors the variable descriptions and its format is not yet stable.
+    fn describe_json(&self) -> PyResult<String> {
+        describe_json_py(self.inner.describe_variables())
     }
 
     /// The names of the outputs used as objectives.
@@ -1097,6 +1333,8 @@ fn pywr(py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyModelProblem>()?;
     m.add_class::<PyMultiNetworkModelProblem>()?;
     m.add_class::<PyEvaluation>()?;
+    m.add_class::<PyProblemVariable>()?;
+    m.add_class::<PyValueLink>()?;
     m.add_class::<Metric>()?;
     m.add_class::<PyTimestep>()?;
     m.add_class::<PyScenarioIndex>()?;

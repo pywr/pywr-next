@@ -2028,12 +2028,15 @@ mod tests {
     use crate::agg_funcs::AggFuncF64;
     use crate::metric::{MetricF64ResolutionError, UnresolvedMetricF64};
     use crate::models::{ModelBuilder, ModelRunError, ModelSetupError};
-    use crate::network_variable_config::{NetworkVariableConfigBuilder, NetworkVariableConfigBuilderError};
+    use crate::network_variable_config::{
+        NetworkVariableConfigBuilder, NetworkVariableConfigBuilderError, VariableMetadata,
+    };
     use crate::parameters::test_utils::{TestParameterBuilder, test_parameter_state};
     use crate::parameters::{
         ActivationFunction, AggregatedParameterBuilder, Array1ParameterBuilder, ConstantParameterBuilder,
-        ControlCurveInterpolatedParameterBuilder, MaxParameterBuilder, ParameterIndex, ParameterName,
-        RbfProfileVariableConfig, VariableParameterError, VariableParameterValues,
+        ControlCurveInterpolatedParameterBuilder, MaxParameterBuilder, MonthlyProfileParameterBuilder,
+        MonthlyProfileVariableConfig, ParameterIndex, ParameterName, RadialBasisFunction, RbfProfileParameterBuilder,
+        RbfProfileVariableConfig, ValueLink, VariableParameterError, VariableParameterValues,
     };
     use crate::recorders::AssertionF64RecorderBuilder;
     use crate::scenario::{ScenarioDomainBuilder, ScenarioGroupBuilder};
@@ -2873,5 +2876,123 @@ mod tests {
 
         let names: Vec<_> = variable_config.iter().map(|(name, _)| name.clone()).collect();
         assert_eq!(names, vec!["demand-cost".into(), "demand-factor".into()]);
+
+        // Group names must be non-empty and unique for each variable
+        let metadata = |groups: &[&str]| VariableMetadata {
+            groups: groups.iter().map(|g| g.to_string()).collect(),
+            description: None,
+        };
+        let result = NetworkVariableConfigBuilder::new(model.network()).add_variable_config_with_metadata(
+            &"demand-factor".into(),
+            unit(),
+            metadata(&["a", ""]),
+        );
+        assert!(matches!(
+            result,
+            Err(NetworkVariableConfigBuilderError::EmptyGroupName(_))
+        ));
+
+        let result = NetworkVariableConfigBuilder::new(model.network()).add_variable_config_with_metadata(
+            &"demand-factor".into(),
+            unit(),
+            metadata(&["a", "b", "a"]),
+        );
+        assert!(matches!(
+            result,
+            Err(NetworkVariableConfigBuilderError::DuplicateGroupName { group, .. }) if &*group == "a"
+        ));
+    }
+
+    #[test]
+    /// Test that each variable is described, with its values placed in the flat vectors.
+    fn test_describe_variables() {
+        let mut model_builder = simple_model(1, None);
+        let parameters = model_builder.network_builder().parameters();
+        parameters.f64(Box::new(MonthlyProfileParameterBuilder::new(
+            "my-monthly".into(),
+            [0.5; 12],
+        )));
+        parameters.f64(Box::new(RbfProfileParameterBuilder::new(
+            "my-rbf".into(),
+            vec![(90, 0.5), (180, 0.3)],
+            RadialBasisFunction::MultiQuadric { epsilon: 1.0 / 50.0 },
+        )));
+        let model = model_builder.build().unwrap();
+
+        let variable_config = NetworkVariableConfigBuilder::new(model.network())
+            .add_variable_config(
+                &"demand-factor".into(),
+                Box::new(ActivationFunction::Unit { min: 0.0, max: 10.0 }),
+            )
+            .unwrap()
+            .add_variable_config_with_metadata(
+                &"my-rbf".into(),
+                Box::new(RbfProfileVariableConfig::new(Some(10), 0.0, 1.0)),
+                VariableMetadata {
+                    groups: vec!["profiles".to_string()],
+                    description: Some("A daily profile".to_string()),
+                },
+            )
+            .unwrap()
+            .add_variable_config(
+                &"my-monthly".into(),
+                Box::new(MonthlyProfileVariableConfig::new([0.0; 12], [1.0; 12])),
+            )
+            .unwrap()
+            .build();
+
+        let infos = variable_config.describe(model.network()).unwrap();
+        assert_eq!(infos.len(), 3);
+
+        // The number of labels of each variable matches its size
+        let (size_f64, size_u64) = variable_config.size(model.network()).unwrap();
+        for info in &infos {
+            assert_eq!(info.values.f64_labels.len(), info.f64.len());
+            assert_eq!(info.values.u64_labels.len(), info.u64.len());
+        }
+        assert_eq!(infos.last().unwrap().f64.end, size_f64);
+        assert_eq!(infos.last().unwrap().u64.end, size_u64);
+
+        let constant = &infos[0];
+        assert_eq!(constant.parameter, "demand-factor");
+        assert_eq!(constant.network, None);
+        assert_eq!(constant.config_type, "ActivationFunction");
+        assert_eq!(constant.metadata, VariableMetadata::default());
+        assert_eq!((constant.f64.clone(), constant.u64.clone()), (0..1, 0..0));
+        assert_eq!(
+            constant.flat_f64_labels().collect::<Vec<_>>(),
+            vec!["demand-factor[value]"]
+        );
+
+        // The RBF's links give positions in the flat vectors
+        let rbf = &infos[1];
+        assert_eq!(rbf.config_type, "RbfProfile");
+        assert_eq!(rbf.metadata.groups, vec!["profiles"]);
+        assert_eq!(rbf.metadata.description.as_deref(), Some("A daily profile"));
+        assert_eq!((rbf.f64.clone(), rbf.u64.clone()), (1..3, 0..2));
+        assert_eq!(
+            rbf.values.links,
+            vec![
+                ValueLink::new("point[0]", vec![1], vec![0]),
+                ValueLink::new("point[1]", vec![2], vec![1]),
+            ]
+        );
+        assert_eq!(
+            rbf.flat_u64_labels().collect::<Vec<_>>(),
+            vec!["my-rbf[point[0].day]", "my-rbf[point[1].day]"]
+        );
+
+        let monthly = &infos[2];
+        assert_eq!(monthly.config_type, "MonthlyProfile");
+        assert_eq!((monthly.f64.clone(), monthly.u64.clone()), (3..15, 2..2));
+        assert_eq!(monthly.values.f64_labels[0], "Jan");
+        assert_eq!(monthly.values.f64_labels[11], "Dec");
+
+        // The description serialises to JSON with the metadata and values flattened
+        let json = serde_json::to_value(rbf).unwrap();
+        assert_eq!(json["parameter"], "my-rbf");
+        assert_eq!(json["groups"][0], "profiles");
+        assert_eq!(json["f64"]["start"], 1);
+        assert_eq!(json["links"][0]["u64"][0], 0);
     }
 }
