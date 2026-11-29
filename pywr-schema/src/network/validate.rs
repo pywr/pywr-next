@@ -359,6 +359,24 @@ impl NetworkSchema {
             .collect()
     }
 
+    fn output_problems(&self) -> Vec<NetworkProblem> {
+        self.outputs
+            .iter()
+            .flatten()
+            .flat_map(|output| {
+                output
+                    .validate()
+                    .err()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|problem| NetworkProblem::InvalidOutput {
+                        output: output.name().to_string(),
+                        problem,
+                    })
+            })
+            .collect()
+    }
+
     /// Validate the network schema and report every problem.
     ///
     /// The following are checked:
@@ -372,10 +390,11 @@ impl NetworkSchema {
     /// - Each parameter reference can read the parameter it names; see
     ///   [`Parameter::validate_reference`] for the rules.
     /// - Each table has a lookup pywr can load, and each table reference fits its table.
-    /// - Each node's and virtual node's own fields and local parameters, and each parameter's and
-    ///   metric set's own fields; see [`Node::validate`](crate::nodes::Node::validate),
-    ///   [`VirtualNode::validate`], [`Parameter::validate`] and
-    ///   [`MetricSet::validate`](crate::metric_sets::MetricSet::validate) for the rules.
+    /// - Each node's and virtual node's own fields and local parameters, and each parameter's,
+    ///   metric set's and output's own fields; see [`Node::validate`](crate::nodes::Node::validate),
+    ///   [`VirtualNode::validate`], [`Parameter::validate`],
+    ///   [`MetricSet::validate`](crate::metric_sets::MetricSet::validate) and
+    ///   [`Output::validate`](crate::outputs::Output::validate) for the rules.
     ///
     /// Whether the whole model can be built is not; use [`NetworkSchema::add_to_network`] for
     /// that. See [`NetworkProblem`] for the problems that are detected.
@@ -464,6 +483,7 @@ impl NetworkSchema {
             .chain(self.virtual_node_problems())
             .chain(self.parameter_problems())
             .chain(self.metric_set_problems())
+            .chain(self.output_problems())
             .chain(self.cost_aggregation_problems())
             .collect();
 

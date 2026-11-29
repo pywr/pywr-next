@@ -1,0 +1,201 @@
+{
+  "metadata": {
+    "title": "Memory outputs aggregated by scenario group",
+    "description": "A demand of a climate part and a replicate part, recorded by memory outputs that aggregate by scenario group.",
+    "minimum_version": "0.1"
+  },
+  "scenarios": {
+    "groups": [
+      {
+        "name": "climate",
+        "size": 2,
+        "labels": [
+          "dry",
+          "wet"
+        ]
+      },
+      {
+        "name": "replicate",
+        "size": 3
+      }
+    ]
+  },
+  "time": {
+    "start": "2015-01-01",
+    "end": "2015-01-31",
+    "timestep": {
+      "type": "Days",
+      "days": 1
+    }
+  },
+  "network": {
+    "nodes": [
+      {
+        "meta": {
+          "name": "supply1"
+        },
+        "type": "Input",
+        "max_flow": {
+          "type": "Literal",
+          "value": 100.0
+        }
+      },
+      {
+        "meta": {
+          "name": "demand1"
+        },
+        "type": "Output",
+        "max_flow": {
+          "type": "Parameter",
+          "name": "demand"
+        },
+        "cost": {
+          "type": "Literal",
+          "value": -10.0
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from_node": "supply1",
+        "to_node": "demand1"
+      }
+    ],
+    "parameters": [
+      {
+        "meta": {
+          "name": "climate-demand"
+        },
+        "type": "ConstantScenario",
+        "scenario_group": "climate",
+        "values": {
+          "type": "Literal",
+          "values": [
+            10.0,
+            20.0
+          ]
+        }
+      },
+      {
+        "meta": {
+          "name": "replicate-demand"
+        },
+        "type": "ConstantScenario",
+        "scenario_group": "replicate",
+        "values": {
+          "type": "Literal",
+          "values": [
+            1.0,
+            2.0,
+            3.0
+          ]
+        }
+      },
+      {
+        "meta": {
+          "name": "demand"
+        },
+        "type": "Aggregated",
+        "agg_func": {
+          "type": "Sum"
+        },
+        "phase": "Before",
+        "metrics": [
+          {
+            "type": "Parameter",
+            "name": "climate-demand"
+          },
+          {
+            "type": "Parameter",
+            "name": "replicate-demand"
+          }
+        ]
+      }
+    ],
+    "metric_sets": [
+      {
+        "meta": {
+          "name": "nodes"
+        },
+        "metrics": [
+          {
+            "type": "Node",
+            "name": "demand1"
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "meta": {
+          "name": "by-climate"
+        },
+        "type": "Memory",
+        "metric_set": "nodes",
+        "aggregation": {
+          "time": {
+            "type": "Mean"
+          },
+          "scenario": {
+            "type": "ByGroup",
+            "steps": [
+              {
+                "group": "replicate",
+                "func": {
+                  "type": "Mean"
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "meta": {
+          "name": "worst-climate"
+        },
+        "type": "Memory",
+        "metric_set": "nodes",
+        "aggregation": {
+          "time": {
+            "type": "Mean"
+          },
+          "scenario": {
+            "type": "ByGroup",
+            "steps": [
+              {
+                "group": "replicate",
+                "func": {
+                  "type": "Mean"
+                }
+              },
+              {
+                "group": "climate",
+                "func": {
+                  "type": "Max"
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "meta": {
+          "name": "total"
+        },
+        "type": "Memory",
+        "metric_set": "nodes",
+        "aggregation": {
+          "time": {
+            "type": "Mean"
+          },
+          "scenario": {
+            "type": "All",
+            "func": {
+              "type": "Sum"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

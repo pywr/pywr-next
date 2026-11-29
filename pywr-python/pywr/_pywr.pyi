@@ -211,9 +211,52 @@ class MultiNetworkModelResult:
     def timings(self) -> MultiNetworkModelTimings:
         """Returns the model timings object."""
 
+class GroupedValues:
+    """The aggregated values of an output, one for each combination of the scenario groups
+    that its aggregation leaves unaggregated."""
+
+    @property
+    def groups(self) -> list[str]:
+        """The names of the scenario groups that are not aggregated, in the order of the
+        model's scenario domain. Empty when every group is aggregated."""
+
+    @property
+    def labels(self) -> list[tuple[str, ...]]:
+        """The scenario labels of each value, one for each of the unaggregated groups."""
+
+    @property
+    def indices(self) -> list[tuple[int, ...]]:
+        """The scenario indices of each value, one for each of the unaggregated groups.
+
+        These are the indices in the full group, even when only a subset of the group is
+        simulated.
+        """
+
+    @property
+    def values(self) -> list[float]:
+        """The values, in the order their first scenario was simulated."""
+
+    def to_dict(self) -> dict[tuple[str, ...], float]:
+        """The values in a dictionary, keyed by the tuple of their scenario labels."""
+
+    def __len__(self) -> int: ...
+
 class NetworkResult:
     def aggregated_value(self, name: str) -> float:
         """Get the aggregated value of a recorder by name, if it exists and can be aggregated.
+
+        An output whose aggregation leaves any scenario group unaggregated has no single
+        value; use `aggregated_values` for it.
+
+        Args:
+            name: The name of the output to retrieve.
+        """
+
+    def aggregated_values(self, name: str) -> GroupedValues:
+        """Get the aggregated values of a recorder by name, if it exists and can be aggregated.
+
+        There is one value for each combination of the scenario groups that the output's
+        aggregation leaves unaggregated, or a single value when every group is aggregated.
 
         Args:
             name: The name of the output to retrieve.

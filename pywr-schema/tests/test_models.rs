@@ -59,6 +59,7 @@ model_tests! {
     test_flow_agg1: ("flow-agg1.json", vec![("flow-agg1-expected.csv", ResultsShape::Long)], vec![], vec![]),
     test_hdf1: ("hdf1.json", vec![], vec![], vec![]), // TODO asserting h5 results not possible with this framework
     test_memory1: ("memory1.json", vec![], vec![], vec![]),  // TODO asserting memory results not possible with this framework
+    test_memory2: ("memory2.json", vec![], vec![], vec![]),  // memory results are asserted in the tests of `outputs::memory`
     test_time_series: ("time-series.json", vec![("time-series-expected.csv", ResultsShape::Long)], vec![], vec![]),
     test_time_series2: ("time-series2.json", vec![("time-series2-expected.csv", ResultsShape::Long)], vec![], vec![]),
     test_time_series3: ("time-series3.json", vec![("time-series3-expected.csv", ResultsShape::Long)], vec![], vec![]),
