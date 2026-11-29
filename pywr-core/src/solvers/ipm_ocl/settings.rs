@@ -45,6 +45,7 @@ pub struct ClIpmSolverSettings<P> {
     ignore_feature_requirements: bool,
     best_effort: bool,
     volume_tolerance: Option<f64>,
+    exact_divide_sqrt: bool,
     precision: PhantomData<P>,
 }
 
@@ -96,6 +97,11 @@ impl<P> ClIpmSolverSettings<P> {
         self.best_effort
     }
 
+    /// See [`ClIpmSolverSettingsBuilder::exact_divide_sqrt`].
+    pub fn exact_divide_sqrt(&self) -> bool {
+        self.exact_divide_sqrt
+    }
+
     /// See [`ClIpmSolverSettingsBuilder::volume_tolerance`].
     pub fn volume_tolerance(&self) -> f64 {
         self.volume_tolerance
@@ -127,6 +133,7 @@ pub struct ClIpmSolverSettingsBuilder<P> {
     ignore_feature_requirements: bool,
     best_effort: bool,
     volume_tolerance: Option<f64>,
+    exact_divide_sqrt: bool,
     precision: PhantomData<P>,
 }
 
@@ -145,6 +152,7 @@ impl<P: Precision> Default for ClIpmSolverSettingsBuilder<P> {
             ignore_feature_requirements: false,
             best_effort: false,
             volume_tolerance: None,
+            exact_divide_sqrt: false,
             precision: PhantomData,
         }
     }
@@ -211,6 +219,16 @@ impl<P> ClIpmSolverSettingsBuilder<P> {
         self
     }
 
+    /// Round single precision division and square roots exactly on the device.
+    ///
+    /// Devices are allowed to round these approximately, and in single precision that is enough
+    /// to change how a solve goes. With this the results are closer to those of the SIMD solver,
+    /// at a small cost in time. It has no effect in double precision.
+    pub fn exact_divide_sqrt(mut self) -> Self {
+        self.exact_divide_sqrt = true;
+        self
+    }
+
     /// Construct a [`ClIpmSolverSettings`] from the builder.
     pub fn build(self) -> ClIpmSolverSettings<P> {
         ClIpmSolverSettings {
@@ -222,6 +240,7 @@ impl<P> ClIpmSolverSettingsBuilder<P> {
             ignore_feature_requirements: self.ignore_feature_requirements,
             best_effort: self.best_effort,
             volume_tolerance: self.volume_tolerance,
+            exact_divide_sqrt: self.exact_divide_sqrt,
             precision: self.precision,
         }
     }
@@ -245,6 +264,7 @@ mod tests {
             ignore_feature_requirements: false,
             best_effort: false,
             volume_tolerance: None,
+            exact_divide_sqrt: false,
             precision: PhantomData,
         };
         let settings_from_builder = ClIpmF32SettingsBuilder::default().parallel().build();

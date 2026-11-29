@@ -100,6 +100,11 @@ benchmark model with 100 scenarios, `ipm-simd-f32` with best effort ran in 70% o
 `ipm-simd`, using the best iterate for about one program in ten thousand, and changed the mean
 annual deficit by 3%.
 
+OpenCL lets a device round single precision division and square roots approximately, and that
+rounding error is enough to change how a solve goes. The OpenCL settings' `exact_divide_sqrt`
+asks for them to be rounded exactly, which brings `clipmf32`'s results close to those of
+`ipm-simd-f32` for a few percent more time.
+
 The OpenCL solvers use the first device of the default OpenCL platform. On most devices double
 precision is much slower than single.
 

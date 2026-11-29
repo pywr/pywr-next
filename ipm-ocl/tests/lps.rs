@@ -2,7 +2,10 @@
 //!
 //! These need an OpenCL device. They mirror the tests of the SIMD kernel, whose method this is a
 //! port of; the device must reach the same answers.
-use ipm_ocl::{LpBatch, LpOutcome, LpStatus, PredictorCorrectorClSolver, Tolerances, build_program, solve_batch};
+use ipm_ocl::{
+    LpBatch, LpOutcome, LpStatus, PredictorCorrectorClSolver, ProgramOptions, Tolerances, build_program,
+    build_program_with_options, solve_batch,
+};
 use std::num::NonZeroUsize;
 use std::path::Path;
 
@@ -277,7 +280,8 @@ fn captured_programs() {
     }
 }
 
-/// Single precision reaches its looser tolerances on the captured programs.
+/// Single precision reaches its looser tolerances on the captured programs, with division and
+/// square roots rounded as the device likes or exactly.
 #[test]
 fn single_precision() {
     let platform = ocl::Platform::default();
@@ -287,11 +291,18 @@ fn single_precision() {
         .devices(device)
         .build()
         .unwrap();
-    let program = build_program::<f32>(&context, &device).expect("Failed to build the OpenCL program.");
     let queue = ocl::Queue::new(&context, device, None).unwrap();
 
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ipm-common/fixtures");
-    for batch in LpBatch::read_json_dir(&fixtures).unwrap() {
+    for (exact_divide_sqrt, batch) in [false, true].into_iter().flat_map(|exact| {
+        LpBatch::read_json_dir(&fixtures)
+            .unwrap()
+            .into_iter()
+            .map(move |b| (exact, b))
+    }) {
+        let options = ProgramOptions { exact_divide_sqrt };
+        let program = build_program_with_options::<f32>(&context, &device, &options)
+            .expect("Failed to build the OpenCL program.");
         let results = solve_batch::<f32>(
             &queue,
             &program,
