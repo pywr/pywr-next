@@ -64,6 +64,12 @@
           "type": "Literal",
           "value": 10.0
         }
+      },
+      {
+        "meta": {"name": "profile"},
+        "type": "RbfProfile",
+        "points": [[90, 0.5], [180, 0.3], [270, 0.7]],
+        "function": {"type": "Gaussian", "epsilon": 3.0}
       }
     ],
     "metric_sets": [

@@ -3,7 +3,7 @@ use crate::parameters::errors::SimpleCalculationError;
 use crate::parameters::{
     BuiltParameter, MaybeBuiltParameter, Parameter, ParameterBuildError, ParameterBuilder, ParameterMeta,
     ParameterName, ParameterSetupError, ParameterState, SimpleParameter, SimpleParameterContext, VariableConfig,
-    VariableParameter, VariableParameterError, VariableParameterValues, check_variable_bounds,
+    VariableDescription, VariableParameter, VariableParameterError, VariableParameterValues, check_variable_bounds,
     downcast_internal_state_mut, downcast_internal_state_ref, downcast_variable_config_ref,
     try_downcast_variable_config_ref,
 };
@@ -186,6 +186,18 @@ impl VariableParameter for MonthlyProfileParameter {
         (12, 0)
     }
 
+    /// The values are labelled by their month, `Jan` to `Dec`.
+    fn describe(&self, _variable_config: &dyn VariableConfig) -> VariableDescription {
+        const MONTHS: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+
+        VariableDescription {
+            f64_labels: MONTHS.iter().map(|m| m.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
     fn set_variables(
         &self,
         values_f64: &[f64],
@@ -264,4 +276,8 @@ impl MonthlyProfileVariableConfig {
     }
 }
 
-impl VariableConfig for MonthlyProfileVariableConfig {}
+impl VariableConfig for MonthlyProfileVariableConfig {
+    fn config_type(&self) -> &'static str {
+        "MonthlyProfile"
+    }
+}
