@@ -10,7 +10,8 @@ use thiserror::Error;
     feature = "clp",
     feature = "highs",
     feature = "microlp",
-    feature = "ipm-simd"
+    feature = "ipm-simd",
+    feature = "ipm-ocl"
 ))]
 mod builder;
 
@@ -42,6 +43,8 @@ mod col_edge_map;
 mod highs;
 #[cfg(feature = "ipm-ocl")]
 mod ipm_ocl;
+#[cfg(any(feature = "ipm-simd", feature = "ipm-ocl"))]
+mod ipm_program;
 #[cfg(feature = "ipm-simd")]
 mod ipm_simd;
 #[cfg(any(feature = "ipm-simd", feature = "ipm-ocl"))]
@@ -52,7 +55,7 @@ mod microlp;
 #[cfg(feature = "ipm-ocl")]
 pub use self::ipm_ocl::{
     ClIpmF32Settings, ClIpmF32SettingsBuilder, ClIpmF32Solver, ClIpmF64Settings, ClIpmF64SettingsBuilder,
-    ClIpmF64Solver, ClIpmSolverSettings, ClIpmSolverSettingsBuilder,
+    ClIpmF64Solver, ClIpmSolver, ClIpmSolverSettings, ClIpmSolverSettingsBuilder, Precision as ClIpmPrecision,
 };
 #[cfg(feature = "ipm-simd")]
 pub use self::ipm_simd::{SimdIpmF64Solver, SimdIpmSolverSettings, SimdIpmSolverSettingsBuilder};
@@ -304,6 +307,8 @@ pub enum SolverSolveError {
         /// How the solve of that scenario ended.
         outcome: String,
     },
+    #[error("The OpenCL device failed: {0}")]
+    OpenCl(String),
     #[cfg(feature = "clp")]
     #[error("Clp error.")]
     ClpSolveError(#[from] ClpSolveStatusError),

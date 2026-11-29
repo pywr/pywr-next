@@ -33,21 +33,6 @@ pub struct LpBatch {
     pub reference_objective: Vec<f64>,
 }
 
-/// The programs of a batch as `Ax <= b` for the first rows and `Ax = b` for the rest.
-///
-/// This is the form taken by kernels that do not have ranged rows. The rows are reordered so that
-/// the inequalities come first.
-#[derive(Debug, Clone, PartialEq)]
-pub struct InequalityForm {
-    pub num_inequality_constraints: usize,
-    /// The reordered constraint matrix in compressed sparse row form.
-    pub row_offsets: Vec<usize>,
-    pub col_indices: Vec<usize>,
-    pub values: Vec<f64>,
-    /// The right-hand side of each program; each entry has one value per row.
-    pub b: Vec<Vec<f64>>,
-}
-
 #[derive(Debug)]
 pub enum LpBatchError {
     Io(std::io::Error),
@@ -108,65 +93,6 @@ impl LpBatch {
     /// The upper bound of every row of one program, with infinity where there is none.
     pub fn upper(&self, lp: usize) -> Vec<f64> {
         self.row_upper[lp].iter().map(|b| b.unwrap_or(f64::INFINITY)).collect()
-    }
-
-    /// The programs with only upper bounds and equalities, if they can be written that way.
-    ///
-    /// This needs every row to be the same kind in every program, either `Ax <= u` or `Ax = u`.
-    pub fn inequality_form(&self) -> Result<InequalityForm, LpBatchError> {
-        let invalid = |msg: String| Err(LpBatchError::Invalid(msg));
-        let mut inequalities = Vec::new();
-        let mut equalities = Vec::new();
-
-        for row in 0..self.num_rows {
-            let mut is_equality = None;
-
-            for lp in 0..self.num_lps() {
-                let equality = match (self.row_lower[lp][row], self.row_upper[lp][row]) {
-                    (None, Some(_)) => false,
-                    (Some(lower), Some(upper)) if lower == upper => true,
-                    _ => return invalid(format!("row {row} of program {lp} is not `<=` or `=`")),
-                };
-                if *is_equality.get_or_insert(equality) != equality {
-                    return invalid(format!("row {row} is not the same kind in every program"));
-                }
-            }
-
-            match is_equality {
-                Some(true) => equalities.push(row),
-                _ => inequalities.push(row),
-            }
-        }
-
-        let order: Vec<usize> = inequalities.iter().chain(&equalities).copied().collect();
-        let mut row_offsets = vec![0];
-        let mut col_indices = Vec::with_capacity(self.col_indices.len());
-        let mut values = Vec::with_capacity(self.values.len());
-        for &row in &order {
-            let range = self.row_offsets[row]..self.row_offsets[row + 1];
-            col_indices.extend_from_slice(&self.col_indices[range.clone()]);
-            values.extend_from_slice(&self.values[range]);
-            row_offsets.push(col_indices.len());
-        }
-
-        let b = self
-            .row_upper
-            .iter()
-            .map(|upper| {
-                order
-                    .iter()
-                    .map(|&row| upper[row].expect("Every row has an upper bound."))
-                    .collect()
-            })
-            .collect();
-
-        Ok(InequalityForm {
-            num_inequality_constraints: inequalities.len(),
-            row_offsets,
-            col_indices,
-            values,
-            b,
-        })
     }
 
     /// Check the dimensions of the batch are consistent.
@@ -309,38 +235,6 @@ mod tests {
         let lps = batch();
         assert_eq!(lps.lower(0), vec![f64::NEG_INFINITY, 0.0]);
         assert_eq!(lps.upper(0), vec![5.0, 0.0]);
-    }
-
-    #[test]
-    fn inequality_form() {
-        let form = batch().inequality_form().unwrap();
-        assert_eq!(form.num_inequality_constraints, 1);
-        assert_eq!(form.b, vec![vec![5.0, 0.0]]);
-
-        // An equality before an inequality is moved after it.
-        let mut reordered = batch();
-        reordered.row_offsets = vec![0, 2, 3];
-        reordered.col_indices = vec![0, 1, 0];
-        reordered.values = vec![1.0, -1.0, 1.0];
-        reordered.row_lower = vec![vec![Some(0.0), None]];
-        reordered.row_upper = vec![vec![Some(0.0), Some(5.0)]];
-        let form = reordered.inequality_form().unwrap();
-        assert_eq!(form.num_inequality_constraints, 1);
-        assert_eq!(form.row_offsets, vec![0, 1, 3]);
-        assert_eq!(form.col_indices, vec![0, 0, 1]);
-        assert_eq!(form.values, vec![1.0, 1.0, -1.0]);
-        assert_eq!(form.b, vec![vec![5.0, 0.0]]);
-
-        // A row with two different bounds cannot be written as `<=` or `=`.
-        let mut ranged = batch();
-        ranged.row_lower[0][0] = Some(1.0);
-        assert!(ranged.inequality_form().is_err());
-
-        // Nor can a row with only a lower bound.
-        let mut lower_only = batch();
-        lower_only.row_lower[0][0] = Some(1.0);
-        lower_only.row_upper[0][0] = None;
-        assert!(lower_only.inequality_form().is_err());
     }
 
     #[test]

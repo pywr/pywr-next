@@ -1,9 +1,14 @@
-use ipm_common::SparseNormalCholeskyIndices;
-pub use ipm_common::{LpBatch, LpOutcome, LpStatus};
-use log::debug;
-use nalgebra_sparse::csr::CsrMatrix;
+//! An interior point solver for many linear programs that share a constraint matrix, on an
+//! OpenCL device.
+//!
+//! This is a port of the predictor-corrector method of the `ipm-simd` crate, where the method is
+//! described. Each work item of the device solves one program. The programs are given together,
+//! with each vector interleaved: entry `i` of program `lp` is at `i * num_lps + lp`.
+pub use ipm_common::{LpBatch, LpOutcome, LpStatus, MatrixStructure};
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
+/// The tolerances a solution must meet; see the `ipm-simd` crate for what each measures.
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct Tolerances {
     pub primal_feasibility: f64,
@@ -11,649 +16,470 @@ pub struct Tolerances {
     pub optimality: f64,
 }
 
+impl Tolerances {
+    /// Tolerances that single precision can meet.
+    pub fn single_precision() -> Self {
+        Self {
+            primal_feasibility: 1e-5,
+            dual_feasibility: 1e-5,
+            optimality: 1e-6,
+        }
+    }
+}
+
 impl Default for Tolerances {
+    /// The same as the `ipm-simd` crate's, for double precision.
     fn default() -> Self {
         Self {
             primal_feasibility: 1e-8,
             dual_feasibility: 1e-8,
-            optimality: 1e-8,
+            optimality: 1e-10,
         }
     }
 }
 
-pub trait GetClProgram {
-    fn get_cl_program(
-        context: &ocl::Context,
-        device: &ocl::Device,
-        tolerances: &Tolerances,
-    ) -> ocl::Result<ocl::Program>;
+/// A floating point type the kernel can be compiled for.
+pub trait ClReal: ocl::OclPrm + Copy + Default + PartialEq {
+    /// Definitions that precede the kernel's source.
+    const HEADER: &'static str;
+    /// Options for the OpenCL compiler.
+    const COMPILER_OPTIONS: &'static str;
+
+    fn from_f64(value: f64) -> Self;
 }
 
-impl GetClProgram for f64 {
-    fn get_cl_program(
-        context: &ocl::Context,
-        device: &ocl::Device,
-        tolerances: &Tolerances,
-    ) -> ocl::Result<ocl::Program> {
-        let src = [include_str!("common.cl"), include_str!("path_following_direct.cl")].join("\n");
+impl ClReal for f64 {
+    const HEADER: &'static str = "#pragma OPENCL EXTENSION cl_khr_fp64 : enable
+#define REAL double
+#define REAL_MIN_POSITIVE DBL_MIN
+#define HUGE_DIAGONAL 1e100
+#define SKIPPED_PIVOT 1e128
+";
+    const COMPILER_OPTIONS: &'static str = "";
 
-        // TODO this was done with build argument before "-DREAL=double". Need to do a proper search
-        // on the ocl docs about whether this is possible.
-        let src = src
-            .replace("REAL", "double")
-            .replace("EPS_PRIMAL_FEASIBILITY", &format!("{}", tolerances.primal_feasibility))
-            .replace("EPS_DUAL_FEASIBILITY", &format!("{}", tolerances.dual_feasibility))
-            .replace("EPS_OPTIMALITY", &format!("{}", tolerances.optimality));
-
-        let opts = std::env::var("CLIPM_COMPILER_OPTS").unwrap_or_else(|_| "".to_string());
-
-        let program = ocl::Program::builder()
-            .cmplr_opt(opts)
-            .devices(device)
-            .src(src)
-            .build(context)?;
-
-        Ok(program)
+    fn from_f64(value: f64) -> Self {
+        value
     }
 }
 
-impl GetClProgram for f32 {
-    fn get_cl_program(
-        context: &ocl::Context,
-        device: &ocl::Device,
-        tolerances: &Tolerances,
-    ) -> ocl::Result<ocl::Program> {
-        let src = [include_str!("common.cl"), include_str!("path_following_direct.cl")].join("\n");
+impl ClReal for f32 {
+    const HEADER: &'static str = "#define REAL float
+#define REAL_MIN_POSITIVE FLT_MIN
+#define HUGE_DIAGONAL 1e30f
+#define SKIPPED_PIVOT 1e30f
+";
+    // Literals such as `0.995` are otherwise double precision, which the device may not have.
+    const COMPILER_OPTIONS: &'static str = "-cl-single-precision-constant";
 
-        // TODO this was done with build argument before "-DREAL=float". Need to do a proper search
-        // on the ocl docs about whether this is possible.
-        let src = src
-            .replace("REAL", "float")
-            .replace("EPS_PRIMAL_FEASIBILITY", &format!("{}", tolerances.primal_feasibility))
-            .replace("EPS_DUAL_FEASIBILITY", &format!("{}", tolerances.dual_feasibility))
-            .replace("EPS_OPTIMALITY", &format!("{}", tolerances.optimality));
-
-        let opts = std::env::var("CLIPM_COMPILER_OPTS").unwrap_or_else(|_| "".to_string());
-        let program = ocl::Program::builder()
-            .cmplr_opt(opts)
-            .devices(device)
-            .src(src)
-            .build(context)?;
-
-        Ok(program)
+    fn from_f64(value: f64) -> Self {
+        value as f32
     }
 }
 
-struct SparseMatrixBuffers<T>
-where
-    T: ocl::OclPrm,
-{
-    values: ocl::Buffer<T>,
-    row_offsets: ocl::Buffer<u32>,
-    col_indices: ocl::Buffer<u32>,
+/// Compile the kernel for the type `T`.
+///
+/// More options for the compiler can be given in the environment variable `CLIPM_COMPILER_OPTS`.
+pub fn build_program<T: ClReal>(context: &ocl::Context, device: &ocl::Device) -> ocl::Result<ocl::Program> {
+    let src = [T::HEADER, include_str!("predictor_corrector.cl")].join("\n");
+    let extra = std::env::var("CLIPM_COMPILER_OPTS").unwrap_or_default();
+
+    ocl::Program::builder()
+        .cmplr_opt(format!("{} {extra}", T::COMPILER_OPTIONS))
+        .devices(device)
+        .src(src)
+        .build(context)
 }
 
-impl<T> SparseMatrixBuffers<T>
-where
-    T: ocl::OclPrm,
-{
-    fn from_sparse_matrix(a: &CsrMatrix<T>, queue: &ocl::Queue) -> ocl::Result<Self> {
-        // Copy the data from the host sparse matrix to the device buffers
-        let values = ocl::Buffer::<T>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_ONLY)
-            .copy_host_slice(a.values())
-            .len(a.values().len())
-            .build()?;
+/// The number of steps each call of the kernel may take before the host checks whether every
+/// program has stopped.
+const STEPS_PER_CALL: usize = 8;
 
-        let row_offsets = ocl::Buffer::<u32>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_WRITE)
-            .copy_host_slice(a.row_offsets().iter().map(|r| *r as u32).collect::<Vec<_>>().as_slice())
-            .len(a.row_offsets().len())
-            .build()?;
+// The layout of the kernel's buffers; see `predictor_corrector.cl`.
+const NUM_COL_VECTORS: usize = 14;
+const NUM_ROW_VECTORS: usize = 34;
+const NUM_LP_REALS: usize = 2;
+const NUM_LP_UINTS: usize = 3;
+const STATUS: usize = 0;
+const ITERATIONS: usize = 2;
 
-        let col_indices = ocl::Buffer::<u32>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_WRITE)
-            .copy_host_slice(a.col_indices().iter().map(|r| *r as u32).collect::<Vec<_>>().as_slice())
-            .len(a.col_indices().len())
-            .build()?;
-
-        Ok(Self {
-            values,
-            row_offsets,
-            col_indices,
-        })
-    }
-}
-
-struct SparseNormalCholeskyClBuffers {
-    anorm_indptr: ocl::Buffer<u32>,
-    anorm_indptr_i: ocl::Buffer<u32>,
-    anorm_indptr_j: ocl::Buffer<u32>,
-    anorm_indices: ocl::Buffer<u32>,
-    ldecomp_indptr: ocl::Buffer<u32>,
-    ldecomp_indptr_i: ocl::Buffer<u32>,
-    ldecomp_indptr_j: ocl::Buffer<u32>,
-    lindptr: ocl::Buffer<u32>,
-    ldiag_indptr: ocl::Buffer<u32>,
-    lindices: ocl::Buffer<u32>,
-    ltindptr: ocl::Buffer<u32>,
-    ltindices: ocl::Buffer<u32>,
-    ltmap: ocl::Buffer<u32>,
-}
-
-impl SparseNormalCholeskyClBuffers {
-    fn from_indices(indices: &SparseNormalCholeskyIndices, queue: &ocl::Queue) -> ocl::Result<Self> {
-        debug!("Number of ANorm indptr size: {}", indices.anorm_indptr.len());
-        debug!("Number of ANorm indptr_i: {}", indices.anorm_indptr_i.len());
-        debug!("Number of ANorm indptr_i: {}", indices.anorm_indptr_j.len());
-        debug!("Number of ANorm ldecomp_indptr: {}", indices.ldecomp_indptr.len());
-        debug!("Number of ANorm ldecomp_indptr_i: {}", indices.ldecomp_indptr_i.len());
-        debug!("Number of ANorm ldecomp_indptr_j: {}", indices.ldecomp_indptr_j.len());
-
-        // Copy the data from the host sparse matrix to the device buffers
-        let anorm_indptr = ocl::Buffer::<u32>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_ONLY)
-            .copy_host_slice(indices.anorm_indptr.as_slice())
-            .len(indices.anorm_indptr.len())
-            .build()?;
-
-        let anorm_indptr_i = ocl::Buffer::<u32>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_ONLY)
-            .copy_host_slice(indices.anorm_indptr_i.as_slice())
-            .len(indices.anorm_indptr_i.len())
-            .build()?;
-
-        let anorm_indptr_j = ocl::Buffer::<u32>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_ONLY)
-            .copy_host_slice(indices.anorm_indptr_j.as_slice())
-            .len(indices.anorm_indptr_j.len())
-            .build()?;
-
-        let anorm_indices = ocl::Buffer::<u32>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_ONLY)
-            .copy_host_slice(indices.anorm_indices.as_slice())
-            .len(indices.anorm_indices.len())
-            .build()?;
-
-        let ldecomp_indptr = ocl::Buffer::<u32>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_ONLY)
-            .copy_host_slice(indices.ldecomp_indptr.as_slice())
-            .len(indices.ldecomp_indptr.len())
-            .build()?;
-
-        let ldecomp_indptr_i = ocl::Buffer::<u32>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_ONLY)
-            .copy_host_slice(indices.ldecomp_indptr_i.as_slice())
-            .len(indices.ldecomp_indptr_i.len())
-            .build()?;
-
-        let ldecomp_indptr_j = ocl::Buffer::<u32>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_ONLY)
-            .copy_host_slice(indices.ldecomp_indptr_j.as_slice())
-            .len(indices.ldecomp_indptr_j.len())
-            .build()?;
-
-        let lindptr = ocl::Buffer::<u32>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_ONLY)
-            .copy_host_slice(indices.lindptr.as_slice())
-            .len(indices.lindptr.len())
-            .build()?;
-
-        let ldiag_indptr = ocl::Buffer::<u32>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_ONLY)
-            .copy_host_slice(indices.ldiag_indptr.as_slice())
-            .len(indices.ldiag_indptr.len())
-            .build()?;
-
-        let lindices = ocl::Buffer::<u32>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_ONLY)
-            .copy_host_slice(indices.lindices.as_slice())
-            .len(indices.lindices.len())
-            .build()?;
-
-        let ltindptr = ocl::Buffer::<u32>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_ONLY)
-            .copy_host_slice(indices.ltindptr.as_slice())
-            .len(indices.ltindptr.len())
-            .build()?;
-
-        let ltindices = ocl::Buffer::<u32>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_ONLY)
-            .copy_host_slice(indices.ltindices.as_slice())
-            .len(indices.ltindices.len())
-            .build()?;
-
-        let ltmap = ocl::Buffer::<u32>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_ONLY)
-            .copy_host_slice(indices.ltmap.as_slice())
-            .len(indices.ltmap.len())
-            .build()?;
-
-        Ok(Self {
-            anorm_indptr,
-            anorm_indptr_i,
-            anorm_indptr_j,
-            anorm_indices,
-            ldecomp_indptr,
-            ldecomp_indptr_i,
-            ldecomp_indptr_j,
-            lindptr,
-            ldiag_indptr,
-            lindices,
-            ltindptr,
-            ltindices,
-            ltmap,
-        })
-    }
-}
-
-struct PathBuffers<T>
-where
-    T: ocl::OclPrm,
-{
-    x: ocl::Buffer<T>,
-    z: ocl::Buffer<T>,
-    y: ocl::Buffer<T>,
-    w: ocl::Buffer<T>,
-}
-
-impl<T> PathBuffers<T>
-where
-    T: ocl::OclPrm,
-{
-    fn new(num_rows: u32, num_cols: u32, num_lps: u32, queue: &ocl::Queue) -> ocl::Result<Self> {
-        let x = ocl::Buffer::<T>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_WRITE)
-            .len(num_cols * num_lps)
-            .build()?;
-        let z = ocl::Buffer::<T>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_WRITE)
-            .len(num_cols * num_lps)
-            .build()?;
-
-        let y = ocl::Buffer::<T>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_WRITE)
-            .len(num_rows * num_lps)
-            .build()?;
-
-        let w = ocl::Buffer::<T>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_WRITE)
-            .len(num_rows * num_lps)
-            .build()?;
-
-        Ok(Self { x, z, y, w })
-    }
-}
-
-pub struct PathFollowingDirectClBuffers<T>
-where
-    T: ocl::OclPrm,
-{
-    a_buffers: SparseMatrixBuffers<T>,
-    at_buffers: SparseMatrixBuffers<T>,
-    normal_buffers: SparseNormalCholeskyClBuffers,
-    ldata: ocl::Buffer<T>,
-
-    path_buffers: PathBuffers<T>,
-    delta_path_buffers: PathBuffers<T>,
-
-    b_buffer: ocl::Buffer<T>,
-    c_buffer: ocl::Buffer<T>,
-    tmp_buffer: ocl::Buffer<T>,
-    rhs_buffer: ocl::Buffer<T>,
-    status_buffer: ocl::Buffer<u8>,
-    iterations_buffer: ocl::Buffer<u32>,
-}
-
-impl<T> PathFollowingDirectClBuffers<T>
-where
-    T: ocl::OclPrm,
-{
-    pub fn from_data(a: &CsrMatrix<T>, num_lps: u32, queue: &ocl::Queue) -> ocl::Result<Self> {
-        let num_rows = a.nrows() as u32;
-        let num_cols = a.ncols() as u32;
-
-        let a_buffers = SparseMatrixBuffers::from_sparse_matrix(a, queue)?;
-
-        let at = a.transpose();
-        let at_buffers = SparseMatrixBuffers::from_sparse_matrix(&at, queue)?;
-
-        let mut normal_indices = SparseNormalCholeskyIndices::from_matrix(a);
-
-        // Really simple models may not have any entries in these arrays.
-        // However, the OCL buffers need to be at-least size 1. Add a temporary value as a work around.
-        if normal_indices.ldecomp_indptr_i.is_empty() {
-            normal_indices.ldecomp_indptr_i.push(0)
-        }
-        if normal_indices.ldecomp_indptr_j.is_empty() {
-            normal_indices.ldecomp_indptr_j.push(0)
-        }
-
-        let normal_buffers = SparseNormalCholeskyClBuffers::from_indices(&normal_indices, queue)?;
-
-        debug!("Number of L indices: {}", normal_indices.lindices.len());
-
-        // Require ldata for every LP
-        let ldata = ocl::Buffer::<T>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_WRITE)
-            .len(normal_indices.lindices.len() as u32 * num_lps)
-            .build()?;
-
-        // Empty buffer for the "b" and "c" arrays;
-        // These buffers are read only by the device but are written from the host ahead of
-        // each set of solves.
-        let b_buffer = ocl::Buffer::<T>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_ONLY & ocl::flags::MEM_HOST_WRITE_ONLY)
-            .len(num_rows * num_lps)
-            .build()?;
-
-        let c_buffer = ocl::Buffer::<T>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_ONLY & ocl::flags::MEM_HOST_WRITE_ONLY)
-            .len(num_cols * num_lps)
-            .build()?;
-
-        let path_buffers = PathBuffers::new(num_rows, num_cols, num_lps, queue)?;
-        let delta_path_buffers = PathBuffers::new(num_rows, num_cols, num_lps, queue)?;
-
-        // Work buffers
-        let tmp_buffer = ocl::Buffer::<T>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_WRITE)
-            .len(num_cols * num_lps)
-            .build()?;
-
-        let rhs_buffer = ocl::Buffer::<T>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_WRITE)
-            .len(num_rows * num_lps)
-            .build()?;
-
-        let status_buffer = ocl::Buffer::<u8>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_WRITE)
-            .len(num_lps)
-            .build()?;
-
-        let iterations_buffer = ocl::Buffer::<u32>::builder()
-            .queue(queue.clone())
-            .flags(ocl::flags::MEM_READ_WRITE)
-            .len(num_lps)
-            .build()?;
-
-        Ok(Self {
-            a_buffers,
-            at_buffers,
-            normal_buffers,
-            ldata,
-            path_buffers,
-            delta_path_buffers,
-            b_buffer,
-            c_buffer,
-            tmp_buffer,
-            rhs_buffer,
-            status_buffer,
-            iterations_buffer,
-        })
-    }
-}
-
-pub struct PathFollowingDirectClSolver<T>
-where
-    T: ocl::OclPrm,
-{
-    buffers: PathFollowingDirectClBuffers<T>,
-    kernel_normal_init: ocl::Kernel,
-    kernel_normal_eq_step: ocl::Kernel,
-    // kernel_normal_eq_solve: ocl::Kernel,
-    solution: Vec<T>,
-    status: Vec<u8>,
-    iterations: Vec<u32>,
-    lp_status: Vec<LpStatus>,
-}
-
-/// The result of solving a batch of linear programs.
+/// The result of solving every program.
 pub struct ClSolution<'a, T> {
-    /// The value of each column for each program; column `j` of program `i` is at
-    /// `j * num_lps + i`.
+    /// The value of each column of each program; column `j` of program `lp` is at
+    /// `j * num_lps + lp`.
     pub x: &'a [T],
     /// The status of each program.
     pub status: &'a [LpStatus],
 }
 
-impl<T> PathFollowingDirectClSolver<T>
-where
-    T: ocl::OclPrm + GetClProgram,
-{
+/// A buffer on the device, copied from the host, with at least one entry: OpenCL does not allow
+/// empty buffers.
+fn index_buffer(queue: &ocl::Queue, values: &[usize]) -> ocl::Result<ocl::Buffer<u32>> {
+    let mut values: Vec<u32> = values
+        .iter()
+        .map(|&v| v.try_into().expect("An index is too large for the device."))
+        .collect();
+    if values.is_empty() {
+        values.push(0);
+    }
+    ocl::Buffer::<u32>::builder()
+        .queue(queue.clone())
+        .flags(ocl::flags::MEM_READ_ONLY)
+        .copy_host_slice(&values)
+        .len(values.len())
+        .build()
+}
+
+fn work_buffer<T: ocl::OclPrm>(queue: &ocl::Queue, len: usize) -> ocl::Result<ocl::Buffer<T>> {
+    ocl::Buffer::<T>::builder()
+        .queue(queue.clone())
+        .flags(ocl::flags::MEM_READ_WRITE)
+        .len(len.max(1))
+        .build()
+}
+
+/// A predictor-corrector interior point solver for many programs at once on an OpenCL device.
+///
+/// It solves, for each program,
+///
+/// ```text
+/// maximise c.x  subject to  l <= Ax <= u,  x >= 0
+/// ```
+///
+/// where the programs share the entries of `A` but may have different values, bounds and
+/// objectives. A bound of 1e20 or more in magnitude is no bound, and a row with equal bounds is an
+/// equality.
+pub struct PredictorCorrectorClSolver<T: ClReal> {
+    structure: Arc<MatrixStructure>,
+    num_lps: usize,
+    adata: ocl::Buffer<T>,
+    cols: ocl::Buffer<T>,
+    c: ocl::Buffer<T>,
+    lower: ocl::Buffer<T>,
+    upper: ocl::Buffer<T>,
+    lp_uints: ocl::Buffer<u32>,
+    init: ocl::Kernel,
+    steps: ocl::Kernel,
+    // Host copies, in the device's order.
+    values: Vec<T>,
+    row_lower: Vec<T>,
+    row_upper: Vec<T>,
+    uints: Vec<u32>,
+    solution: Vec<T>,
+    status: Vec<LpStatus>,
+}
+
+impl<T: ClReal> PredictorCorrectorClSolver<T> {
+    /// Create a solver for `num_lps` programs whose matrices have the given structure. Every value
+    /// of the matrices is zero until [`Self::set_matrix_values`] is called.
+    pub fn new(
+        queue: &ocl::Queue,
+        program: &ocl::Program,
+        structure: Arc<MatrixStructure>,
+        num_lps: usize,
+    ) -> ocl::Result<Self> {
+        let nrows = structure.num_rows();
+        let ncols = structure.num_cols();
+        let nnz = structure.num_entries();
+        let factor = &structure.factor;
+
+        let a_indptr = index_buffer(queue, &structure.a_indptr)?;
+        let a_indices = index_buffer(queue, &structure.a_indices)?;
+        let at_indptr = index_buffer(queue, &structure.at_indptr)?;
+        let at_indices = index_buffer(queue, &structure.at_indices)?;
+        let at_source = index_buffer(queue, &structure.at_source)?;
+        let l_row_offsets = index_buffer(queue, &factor.row_offsets)?;
+        let l_row_cols = index_buffer(queue, &factor.row_cols)?;
+        let l_row_to_col = index_buffer(queue, &factor.row_to_col)?;
+        let l_col_offsets = index_buffer(queue, &factor.col_offsets)?;
+        let l_col_rows = index_buffer(queue, &factor.col_rows)?;
+
+        let adata = work_buffer::<T>(queue, nnz * num_lps)?;
+        let ldata = work_buffer::<T>(queue, factor.len() * num_lps)?;
+        let cols = work_buffer::<T>(queue, NUM_COL_VECTORS * ncols * num_lps)?;
+        let rows = work_buffer::<T>(queue, NUM_ROW_VECTORS * nrows * num_lps)?;
+        let c = work_buffer::<T>(queue, ncols * num_lps)?;
+        let lower = work_buffer::<T>(queue, nrows * num_lps)?;
+        let upper = work_buffer::<T>(queue, nrows * num_lps)?;
+        let lp_reals = work_buffer::<T>(queue, NUM_LP_REALS * num_lps)?;
+        let lp_uints = work_buffer::<u32>(queue, NUM_LP_UINTS * num_lps)?;
+
+        // The arguments every kernel starts with.
+        macro_rules! context_args {
+            ($builder:expr) => {
+                $builder
+                    .arg(&a_indptr)
+                    .arg(&a_indices)
+                    .arg(&at_indptr)
+                    .arg(&at_indices)
+                    .arg(&at_source)
+                    .arg(&l_row_offsets)
+                    .arg(&l_row_cols)
+                    .arg(&l_row_to_col)
+                    .arg(&l_col_offsets)
+                    .arg(&l_col_rows)
+                    .arg(&adata)
+                    .arg(&ldata)
+                    .arg(&cols)
+                    .arg(&rows)
+                    .arg(&c)
+                    .arg(nrows as u32)
+                    .arg(ncols as u32)
+            };
+        }
+
+        let mut init = ocl::Kernel::builder();
+        init.program(program)
+            .name("ipm_init")
+            .queue(queue.clone())
+            .global_work_size(num_lps);
+        context_args!(init)
+            .arg(&lower)
+            .arg(&upper)
+            .arg(&lp_reals)
+            .arg(&lp_uints);
+        let init = init.build()?;
+
+        let mut steps = ocl::Kernel::builder();
+        steps
+            .program(program)
+            .name("ipm_steps")
+            .queue(queue.clone())
+            .global_work_size(num_lps);
+        context_args!(steps)
+            .arg(&lp_reals)
+            .arg(&lp_uints)
+            .arg_named("num_steps", 0u32)
+            .arg_named("max_iterations", 0u32)
+            .arg_named("tol_primal", T::default())
+            .arg_named("tol_dual", T::default())
+            .arg_named("tol_optimality", T::default());
+        let steps = steps.build()?;
+
+        Ok(Self {
+            num_lps,
+            adata,
+            cols,
+            c,
+            lower,
+            upper,
+            lp_uints,
+            init,
+            steps,
+            values: vec![T::default(); nnz * num_lps],
+            row_lower: vec![T::default(); nrows * num_lps],
+            row_upper: vec![T::default(); nrows * num_lps],
+            uints: vec![0; NUM_LP_UINTS * num_lps],
+            solution: vec![T::default(); ncols * num_lps],
+            status: vec![LpStatus::default(); num_lps],
+            structure,
+        })
+    }
+
+    /// Create a solver for `num_lps` programs with the same constraint matrix, given in
+    /// compressed sparse row form.
     #[allow(clippy::too_many_arguments)]
     pub fn from_data(
         queue: &ocl::Queue,
         program: &ocl::Program,
         num_rows: usize,
         num_cols: usize,
-        row_offsets: Vec<usize>,
-        col_indices: Vec<usize>,
-        values: Vec<T>,
-        num_inequality_constraints: u32,
-        num_lps: u32,
+        row_offsets: &[usize],
+        col_indices: &[usize],
+        values: &[f64],
+        num_lps: usize,
     ) -> ocl::Result<Self> {
-        let a = CsrMatrix::try_from_csr_data(num_rows, num_cols, row_offsets, col_indices, values)
-            .expect("Failed to create matrix from given data");
-
-        let buffers = PathFollowingDirectClBuffers::from_data(&a, num_lps, queue)?;
-
-        let kernel_normal_init = ocl::Kernel::builder()
-            .program(program)
-            .name("normal_eqn_init")
-            .queue(queue.clone())
-            .global_work_size(num_lps)
-            .arg(num_rows as u32)
-            .arg(num_cols as u32)
-            .arg(&buffers.path_buffers.x)
-            .arg(&buffers.path_buffers.z)
-            .arg(&buffers.path_buffers.y)
-            .arg(&buffers.path_buffers.w)
-            .arg(num_inequality_constraints)
-            .build()?;
-
-        let kernel_normal_eq_step = ocl::Kernel::builder()
-            .program(program)
-            .name("normal_eqn_step")
-            .queue(queue.clone())
-            .global_work_size(num_lps)
-            // A buffers
-            .arg(&buffers.a_buffers.row_offsets)
-            .arg(&buffers.a_buffers.col_indices)
-            .arg(&buffers.a_buffers.values)
-            .arg(num_rows as u32)
-            // AT buffers
-            .arg(&buffers.at_buffers.row_offsets)
-            .arg(&buffers.at_buffers.col_indices)
-            .arg(&buffers.at_buffers.values)
-            .arg(num_cols as u32)
-            // Cholesky buffers
-            .arg(&buffers.normal_buffers.anorm_indptr)
-            .arg(&buffers.normal_buffers.anorm_indptr_i)
-            .arg(&buffers.normal_buffers.anorm_indptr_j)
-            .arg(&buffers.normal_buffers.anorm_indices)
-            .arg(&buffers.normal_buffers.ldecomp_indptr)
-            .arg(&buffers.normal_buffers.ldecomp_indptr_i)
-            .arg(&buffers.normal_buffers.ldecomp_indptr_j)
-            .arg(&buffers.normal_buffers.lindptr)
-            .arg(&buffers.normal_buffers.ldiag_indptr)
-            .arg(&buffers.normal_buffers.lindices)
-            .arg(&buffers.normal_buffers.ltindptr)
-            .arg(&buffers.normal_buffers.ltindices)
-            .arg(&buffers.normal_buffers.ltmap)
-            .arg(&buffers.ldata)
-            // Path variables
-            .arg(&buffers.path_buffers.x)
-            .arg(&buffers.path_buffers.z)
-            .arg(&buffers.path_buffers.y)
-            .arg(&buffers.path_buffers.w)
-            .arg(num_inequality_constraints)
-            .arg(&buffers.b_buffer)
-            .arg(&buffers.c_buffer)
-            .arg(0.1f32)
-            .arg(&buffers.delta_path_buffers.x)
-            .arg(&buffers.delta_path_buffers.z)
-            .arg(&buffers.delta_path_buffers.y)
-            .arg(&buffers.delta_path_buffers.w)
-            .arg(&buffers.tmp_buffer)
-            .arg(&buffers.rhs_buffer)
-            .arg(&buffers.status_buffer)
-            .arg(&buffers.iterations_buffer)
-            .build()?;
-
-        let solution: Vec<T> = vec![T::default(); num_cols * num_lps as usize];
-        let status = vec![0u8; num_lps as usize];
-        let iterations = vec![0u32; num_lps as usize];
-        let lp_status = vec![LpStatus::default(); num_lps as usize];
-
-        Ok(Self {
-            buffers,
-            kernel_normal_init,
-            kernel_normal_eq_step,
-            solution,
-            status,
-            iterations,
-            lp_status,
-        })
+        let structure = Arc::new(MatrixStructure::new(num_rows, num_cols, row_offsets, col_indices));
+        let mut solver = Self::new(queue, program, structure, num_lps)?;
+        let values: Vec<T> = values
+            .iter()
+            .flat_map(|&v| std::iter::repeat_n(T::from_f64(v), num_lps))
+            .collect();
+        solver.set_matrix_values(&values)?;
+        Ok(solver)
     }
 
-    /// Solve every linear program in the batch.
+    pub fn num_lps(&self) -> usize {
+        self.num_lps
+    }
+
+    /// The structure of the solver's matrix.
+    pub fn structure(&self) -> &Arc<MatrixStructure> {
+        &self.structure
+    }
+
+    /// Set the values of the matrices' entries, which may differ between programs.
     ///
-    /// The solve stops when every program has converged or after `max_iterations` calls of the
-    /// kernel, each of which takes a block of steps. Programs that did not converge are reported
-    /// in the returned status; their solution is the last iterate.
+    /// The value of entry `e`, in the order of the pattern the structure was found from, for
+    /// program `lp` is at `e * num_lps + lp`.
+    pub fn set_matrix_values(&mut self, values: &[T]) -> ocl::Result<()> {
+        let n = self.num_lps;
+        assert_eq!(
+            values.len(),
+            self.structure.num_entries() * n,
+            "One value is needed for each entry of each program."
+        );
+        for (entry, &position) in self.structure.entry_order.iter().enumerate() {
+            self.values[position * n..(position + 1) * n].copy_from_slice(&values[entry * n..(entry + 1) * n]);
+        }
+        if !self.values.is_empty() {
+            self.adata.write(&self.values).enq()?;
+        }
+        Ok(())
+    }
+
+    /// Solve every program.
+    ///
+    /// The bounds of row `i`, in the order of the pattern the structure was found from, for
+    /// program `lp` are at `i * num_lps + lp`, and likewise the objective coefficients of the
+    /// columns. Each program stops when it is optimal, infeasible or unbounded, when it can make
+    /// no more progress, or after `max_iterations` steps; the returned status says which.
     pub fn solve(
         &mut self,
         queue: &ocl::Queue,
-        b: &[T],
+        row_lower: &[T],
+        row_upper: &[T],
         c: &[T],
+        tolerances: &Tolerances,
         max_iterations: NonZeroUsize,
     ) -> ocl::Result<ClSolution<'_, T>> {
-        // Copy b & c to the device
-        self.buffers.b_buffer.write(b).enq()?;
-        self.buffers.c_buffer.write(c).enq()?;
+        let n = self.num_lps;
+        let nrows = self.structure.num_rows();
+        let ncols = self.structure.num_cols();
+        assert_eq!(
+            row_lower.len(),
+            nrows * n,
+            "One lower bound is needed for each row of each program."
+        );
+        assert_eq!(
+            row_upper.len(),
+            nrows * n,
+            "One upper bound is needed for each row of each program."
+        );
+        assert_eq!(
+            c.len(),
+            ncols * n,
+            "One objective coefficient is needed for each column of each program."
+        );
 
-        unsafe {
-            self.kernel_normal_init.enq()?;
+        // Put the rows in the order they are factorised.
+        for (k, &row) in self.structure.row_order.iter().enumerate() {
+            self.row_lower[k * n..(k + 1) * n].copy_from_slice(&row_lower[row * n..(row + 1) * n]);
+            self.row_upper[k * n..(k + 1) * n].copy_from_slice(&row_upper[row * n..(row + 1) * n]);
+        }
+        if nrows > 0 {
+            self.lower.write(&self.row_lower).enq()?;
+            self.upper.write(&self.row_upper).enq()?;
+        }
+        if ncols > 0 {
+            self.c.write(c).enq()?;
         }
 
-        // The kernel counts the steps each program takes; start the counts from zero.
-        self.iterations.fill(0);
-        self.buffers.iterations_buffer.write(&self.iterations).enq()?;
+        unsafe {
+            self.init.enq()?;
+        }
 
-        // Each call of the kernel takes a block of steps, and stops early for a program that
-        // has converged. `max_iterations` limits the number of calls, not the number of steps.
-        let mut iter = 0;
+        self.steps.set_arg("max_iterations", max_iterations.get() as u32)?;
+        self.steps
+            .set_arg("tol_primal", T::from_f64(tolerances.primal_feasibility))?;
+        self.steps
+            .set_arg("tol_dual", T::from_f64(tolerances.dual_feasibility))?;
+        self.steps
+            .set_arg("tol_optimality", T::from_f64(tolerances.optimality))?;
 
-        loop {
+        // Each program stops itself at the iteration limit, so this ends when all have stopped.
+        let mut steps_taken = 0;
+        while steps_taken < max_iterations.get() {
+            let num_steps = STEPS_PER_CALL.min(max_iterations.get() - steps_taken);
+            self.steps.set_arg("num_steps", num_steps as u32)?;
             unsafe {
-                self.kernel_normal_eq_step.enq()?;
+                self.steps.enq()?;
             }
+            steps_taken += num_steps;
 
-            // The kernel reports zero for a program that has converged.
-            self.buffers.status_buffer.read(&mut self.status).enq()?;
-
-            iter += 1;
-
-            if self.status.iter().all(|&s| s == 0) || iter >= max_iterations.get() {
+            self.lp_uints.read(&mut self.uints).enq()?;
+            if self.uints[STATUS * n..(STATUS + 1) * n].iter().all(|&s| s != 0) {
                 break;
             }
         }
 
-        self.buffers.iterations_buffer.read(&mut self.iterations).enq()?;
-        for ((lp_status, &kernel_status), &iterations) in
-            self.lp_status.iter_mut().zip(&self.status).zip(&self.iterations)
-        {
-            // This kernel cannot tell why a program has not converged.
-            let outcome = if kernel_status == 0 {
-                LpOutcome::Optimal
-            } else {
-                LpOutcome::IterationLimit
-            };
-            *lp_status = LpStatus { iterations, outcome };
+        // The columns' values are the first vector of `cols`.
+        if ncols > 0 {
+            self.cols.read(&mut self.solution).offset(0).len(ncols * n).enq()?;
         }
-
-        self.buffers.path_buffers.x.read(&mut self.solution).enq()?;
         queue.finish()?;
 
+        for (lp, status) in self.status.iter_mut().enumerate() {
+            let outcome = match self.uints[STATUS * n + lp] {
+                1 => LpOutcome::Optimal,
+                3 => LpOutcome::PrimalInfeasible,
+                4 => LpOutcome::DualInfeasible,
+                5 => LpOutcome::NumericalError,
+                _ => LpOutcome::IterationLimit,
+            };
+            *status = LpStatus {
+                iterations: self.uints[ITERATIONS * n + lp],
+                outcome,
+            };
+        }
+
         Ok(ClSolution {
-            x: self.solution.as_slice(),
-            status: self.lp_status.as_slice(),
+            x: &self.solution,
+            status: &self.status,
         })
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use nalgebra_sparse::CooMatrix;
-
-    #[test]
-    fn build_program() {
-        let platform = ocl::Platform::default();
-        let device = ocl::Device::first(platform).unwrap();
-        let context = ocl::Context::builder()
-            .platform(platform)
-            .devices(device)
-            .build()
-            .unwrap();
-
-        let tolerances = Tolerances::default();
-        let _ = f64::get_cl_program(&context, &device, &tolerances).unwrap();
+/// Lay out the vectors of a batch's programs for the solver, repeating the batch `repeats`
+/// times. `vector(lp)` gives program `lp`'s vector, which has `len` entries.
+pub fn interleave<T: ClReal>(num_lps: usize, len: usize, repeats: usize, vector: impl Fn(usize) -> Vec<f64>) -> Vec<T> {
+    let total = num_lps * repeats;
+    let mut out = vec![T::default(); len * total];
+    for lp in 0..num_lps {
+        let v = vector(lp);
+        for repeat in 0..repeats {
+            let column = repeat * num_lps + lp;
+            for (i, &value) in v.iter().enumerate() {
+                out[i * total + column] = T::from_f64(value);
+            }
+        }
     }
+    out
+}
 
-    fn test_matrx() -> CsrMatrix<f64> {
-        let coo = CooMatrix::try_from_triplets(
-            4,
-            4,
-            vec![0, 1, 2, 3, 1, 2, 3],
-            vec![0, 1, 2, 3, 0, 1, 2],
-            vec![1.0, 2.0, 3.0, 4.0, 1.0, 1.0, 1.0],
-        )
-        .unwrap();
+/// Solve every program of a batch, `repeats` times over, and return each one's objective and
+/// status. This is for tests and benchmarks.
+pub fn solve_batch<T: ClReal + Into<f64>>(
+    queue: &ocl::Queue,
+    program: &ocl::Program,
+    batch: &LpBatch,
+    repeats: usize,
+    tolerances: &Tolerances,
+    max_iterations: NonZeroUsize,
+) -> ocl::Result<Vec<(f64, LpStatus)>> {
+    let n = batch.num_lps();
+    let total = n * repeats;
+    let mut solver = PredictorCorrectorClSolver::<T>::from_data(
+        queue,
+        program,
+        batch.num_rows,
+        batch.num_cols,
+        &batch.row_offsets,
+        &batch.col_indices,
+        &batch.values,
+        total,
+    )?;
+    let lower = interleave::<T>(n, batch.num_rows, repeats, |lp| batch.lower(lp));
+    let upper = interleave::<T>(n, batch.num_rows, repeats, |lp| batch.upper(lp));
+    let c = interleave::<T>(n, batch.num_cols, repeats, |lp| batch.c[lp].clone());
+    let solution = solver.solve(queue, &lower, &upper, &c, tolerances, max_iterations)?;
 
-        CsrMatrix::from(&coo)
-    }
-
-    #[test]
-    fn create_path_following_buffers() {
-        let platform = ocl::Platform::default();
-        let device = ocl::Device::first(platform).unwrap();
-        let context = ocl::Context::builder()
-            .platform(platform)
-            .devices(device)
-            .build()
-            .unwrap();
-
-        let queue = ocl::Queue::new(&context, device, None).unwrap();
-
-        let a = test_matrx();
-        let _pf = PathFollowingDirectClBuffers::from_data(&a, 10, &queue).unwrap();
-    }
+    Ok((0..total)
+        .map(|column| {
+            let lp = column % n;
+            let objective = (0..batch.num_cols)
+                .map(|col| solution.x[col * total + column].into() * batch.c[lp][col])
+                .sum();
+            (objective, solution.status[column])
+        })
+        .collect())
 }

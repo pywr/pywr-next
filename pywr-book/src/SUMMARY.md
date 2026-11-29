@@ -11,6 +11,7 @@
     - [Abstraction licences](./concepts/abstraction-licences.md)
     - [Scenarios](./concepts/scenarios.md)
     - [Input data](./concepts/input-data.md)
+    - [Solvers](./concepts/solvers.md)
 - [External Data](./external-data/README.md)
     - [Scalar tables](./external-data/scalar-tables.md)
     - [Array tables](./external-data/array-tables.md)

@@ -3,22 +3,22 @@
 //! The linear programs are captured from runs of the random benchmark models; see the
 //! `dump_ipm_lps` example in `pywr-core`. The stages timed are:
 //!
-//! - `setup`: building a solver, which includes finding the sparsity pattern of the Cholesky
-//!   factor and creating the device buffers. Compiling the OpenCL program is not included.
-//! - `solve`: solving the fixture's programs as one batch. The fixtures are small, so they are
-//!   also repeated to make a batch of a size the device is meant for.
+//! - `new`: creating a solver from a structure found already, which creates the device buffers.
+//! - `solve`: solving the fixture's programs together. The fixtures are small, so they are also
+//!   repeated to make a batch of a size the device is meant for.
 //!
-//! The device runs each iteration as a single kernel, so the factorisation cannot be timed
-//! apart from the rest of the step here.
+//! Finding the structure is the same as for the SIMD kernel and is timed there.
 //!
 //! The iterations each fixture takes are printed before the timings, because a change to the
 //! algorithm shows there before it shows in the time.
 use criterion::{BenchmarkId, Criterion, SamplingMode, Throughput, criterion_group, criterion_main};
-use ipm_common::{InequalityForm, LpBatch};
-use ipm_ocl::{GetClProgram, PathFollowingDirectClSolver, Tolerances};
+use ipm_ocl::{
+    LpBatch, MatrixStructure, PredictorCorrectorClSolver, Tolerances, build_program, interleave, solve_batch,
+};
 use std::hint::black_box;
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 const MAX_ITERATIONS: NonZeroUsize = NonZeroUsize::new(200).unwrap();
@@ -32,43 +32,9 @@ fn load_fixtures() -> Vec<LpBatch> {
     fixtures
 }
 
-fn new_solver(
-    batch: &LpBatch,
-    form: &InequalityForm,
-    num_lps: usize,
-    queue: &ocl::Queue,
-    program: &ocl::Program,
-) -> PathFollowingDirectClSolver<f64> {
-    PathFollowingDirectClSolver::from_data(
-        queue,
-        program,
-        batch.num_rows,
-        batch.num_cols,
-        form.row_offsets.clone(),
-        form.col_indices.clone(),
-        form.values.clone(),
-        form.num_inequality_constraints as u32,
-        num_lps as u32,
-    )
-    .expect("Failed to create the OpenCL solver.")
-}
-
-/// Lay out the vectors of every program as the kernel expects, repeating the batch `repeats`
-/// times. Entry `i` of program `lp` is at `i * num_lps + lp`.
-fn interleave(vectors: &[Vec<f64>], len: usize, repeats: usize) -> Vec<f64> {
-    let num_lps = vectors.len() * repeats;
-    let mut out = vec![0.0; len * num_lps];
-    for lp in 0..num_lps {
-        let vector = &vectors[lp % vectors.len()];
-        for (i, value) in vector.iter().enumerate() {
-            out[i * num_lps + lp] = *value;
-        }
-    }
-    out
-}
-
 fn bench_kernel(c: &mut Criterion) {
     let fixtures = load_fixtures();
+    let tolerances = Tolerances::default();
 
     let platform = ocl::Platform::default();
     let device = ocl::Device::first(platform).expect("Failed to get OpenCL device.");
@@ -77,8 +43,7 @@ fn bench_kernel(c: &mut Criterion) {
         .devices(device)
         .build()
         .expect("Failed to create OpenCL context.");
-    let program =
-        f64::get_cl_program(&context, &device, &Tolerances::default()).expect("Failed to create OpenCL program.");
+    let program = build_program::<f64>(&context, &device).expect("Failed to create OpenCL program.");
     let queue = ocl::Queue::new(&context, device, None).expect("Failed to create OpenCL queue.");
 
     eprintln!(
@@ -86,33 +51,19 @@ fn bench_kernel(c: &mut Criterion) {
         device.name().unwrap_or_else(|_| "unknown".to_string())
     );
     eprintln!("ipm-ocl-kernel iterations (max {MAX_ITERATIONS}):");
-    // This kernel does not have ranged rows, so the programs must be `<=` and `=` rows only.
-    let forms: Vec<InequalityForm> = fixtures
-        .iter()
-        .map(|batch| {
-            batch
-                .inequality_form()
-                .expect("The fixture has rows this kernel cannot take.")
-        })
-        .collect();
-
-    for (batch, form) in fixtures.iter().zip(&forms) {
-        let mut solver = new_solver(batch, form, batch.num_lps(), &queue, &program);
-        let b = interleave(&form.b, batch.num_rows, 1);
-        let obj = interleave(&batch.c, batch.num_cols, 1);
-        let solution = solver
-            .solve(&queue, &b, &obj, MAX_ITERATIONS)
+    for batch in &fixtures {
+        let results = solve_batch::<f64>(&queue, &program, batch, 1, &tolerances, MAX_ITERATIONS)
             .expect("Failed to solve with the OpenCL solver.");
-
-        let total: u32 = solution.status.iter().map(|s| s.iterations).sum();
+        let iterations: Vec<u32> = results.iter().map(|(_, s)| s.iterations).collect();
+        let total: u32 = iterations.iter().sum();
         eprintln!(
             "  {}: programs={} min={} mean={:.2} max={} failures={}",
             batch.name,
-            solution.status.len(),
-            solution.status.iter().map(|s| s.iterations).min().unwrap(),
-            total as f64 / solution.status.len() as f64,
-            solution.status.iter().map(|s| s.iterations).max().unwrap(),
-            solution.status.iter().filter(|s| !s.converged()).count(),
+            iterations.len(),
+            iterations.iter().min().unwrap(),
+            total as f64 / iterations.len() as f64,
+            iterations.iter().max().unwrap(),
+            results.iter().filter(|(_, s)| !s.converged()).count(),
         );
     }
 
@@ -122,17 +73,39 @@ fn bench_kernel(c: &mut Criterion) {
     group.warm_up_time(Duration::from_secs(1));
     group.measurement_time(Duration::from_secs(2));
 
-    for (batch, form) in fixtures.iter().zip(&forms) {
+    for batch in &fixtures {
+        let structure = Arc::new(MatrixStructure::new(
+            batch.num_rows,
+            batch.num_cols,
+            &batch.row_offsets,
+            &batch.col_indices,
+        ));
+
         group.throughput(Throughput::Elements(1));
-        group.bench_function(BenchmarkId::new("setup", &batch.name), |bencher| {
-            bencher.iter(|| new_solver(black_box(batch), form, batch.num_lps(), &queue, &program))
+        group.bench_function(BenchmarkId::new("new", &batch.name), |bencher| {
+            bencher.iter(|| {
+                PredictorCorrectorClSolver::<f64>::new(&queue, &program, black_box(structure.clone()), batch.num_lps())
+                    .expect("Failed to create the OpenCL solver.")
+            })
         });
 
         for repeats in REPEATS {
             let num_lps = batch.num_lps() * repeats;
-            let b = interleave(&form.b, batch.num_rows, repeats);
-            let obj = interleave(&batch.c, batch.num_cols, repeats);
-            let mut solver = new_solver(batch, form, num_lps, &queue, &program);
+            let mut solver = PredictorCorrectorClSolver::<f64>::from_data(
+                &queue,
+                &program,
+                batch.num_rows,
+                batch.num_cols,
+                &batch.row_offsets,
+                &batch.col_indices,
+                &batch.values,
+                num_lps,
+            )
+            .expect("Failed to create the OpenCL solver.");
+            let n = batch.num_lps();
+            let lower = interleave::<f64>(n, batch.num_rows, repeats, |lp| batch.lower(lp));
+            let upper = interleave::<f64>(n, batch.num_rows, repeats, |lp| batch.upper(lp));
+            let obj = interleave::<f64>(n, batch.num_cols, repeats, |lp| batch.c[lp].clone());
 
             group.throughput(Throughput::Elements(num_lps as u64));
             group.bench_function(
@@ -140,9 +113,9 @@ fn bench_kernel(c: &mut Criterion) {
                 |bencher| {
                     bencher.iter(|| {
                         let solution = solver
-                            .solve(&queue, &b, &obj, MAX_ITERATIONS)
+                            .solve(&queue, &lower, &upper, &obj, &tolerances, MAX_ITERATIONS)
                             .expect("Failed to solve with the OpenCL solver.");
-                        black_box(solution.status.len())
+                        black_box(solution.status[0])
                     })
                 },
             );
