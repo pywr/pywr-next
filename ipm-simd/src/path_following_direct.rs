@@ -333,6 +333,21 @@ impl<T: Lanes> Progress<T> {
         self.best_merit = [f64::INFINITY; MAX_LANES];
         self.stalled = [0; MAX_LANES];
     }
+
+    /// Return the lanes in `lanes` to their best iterate, where they have one.
+    pub fn restore_best(&self, lanes: u32, x: &mut [T]) {
+        let restore = T::from_fn(|lane| {
+            if lanes & (1 << lane) != 0 && self.best_merit[lane].is_finite() {
+                1.0
+            } else {
+                0.0
+            }
+        });
+        let zero = T::splat(0.0);
+        for (x, &best) in x.iter_mut().zip(&self.best_x) {
+            *x = restore.select_le(zero, *x, best);
+        }
+    }
 }
 
 /// Compute the Cholesky factor `L` of the normal matrix `A D A^T + diag`, by columns.

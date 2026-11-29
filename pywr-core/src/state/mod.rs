@@ -76,9 +76,9 @@ impl NodeState {
         };
     }
 
-    fn finalise_volume(&mut self, min_volume: f64, max_volume: f64) {
+    fn finalise_volume(&mut self, min_volume: f64, max_volume: f64, relative_tolerance: f64) {
         if let Self::Storage(s) = self {
-            s.finalise(min_volume, max_volume)
+            s.finalise(min_volume, max_volume, relative_tolerance)
         }
     }
 }
@@ -169,8 +169,8 @@ impl VirtualStorageState {
         }
     }
 
-    fn finalise_volume(&mut self, min_volume: f64, max_volume: f64) {
-        self.storage.finalise(min_volume, max_volume)
+    fn finalise_volume(&mut self, min_volume: f64, max_volume: f64, relative_tolerance: f64) {
+        self.storage.finalise(min_volume, max_volume, relative_tolerance)
     }
 }
 
@@ -572,10 +572,11 @@ impl NetworkState {
         node_index: &NodeIndex,
         min_volume: f64,
         max_volume: f64,
+        relative_tolerance: f64,
     ) -> Result<(), NetworkStateError> {
         match self.node_states.get_mut(*node_index.deref()) {
             Some(s) => {
-                s.finalise_volume(min_volume, max_volume);
+                s.finalise_volume(min_volume, max_volume, relative_tolerance);
                 Ok(())
             }
             None => Err(NetworkStateError::NodeIndexNotFound(*node_index)),
@@ -588,10 +589,11 @@ impl NetworkState {
         node_index: &VirtualStorageIndex,
         min_volume: f64,
         max_volume: f64,
+        relative_tolerance: f64,
     ) -> Result<(), NetworkStateError> {
         match self.virtual_storage_states.get_mut(*node_index.deref()) {
             Some(s) => {
-                s.finalise_volume(min_volume, max_volume);
+                s.finalise_volume(min_volume, max_volume, relative_tolerance);
                 Ok(())
             }
             None => Err(NetworkStateError::VirtualStorageIndexNotFound(*node_index)),
@@ -1154,13 +1156,26 @@ impl State {
     ///   - Derived states (e.g. virtual storage volume) are updated
     ///   - Volumes are within bounds
     pub fn complete(&mut self, network: &Network, timestep: &Timestep) -> Result<(), StateError> {
+        self.complete_with_volume_tolerance(network, timestep, 0.0)
+    }
+
+    /// Complete a timestep as [`Self::complete`] does, for a solver whose flows are only accurate
+    /// to `relative_tolerance`. A volume may then be outside its bounds by that fraction of its
+    /// max volume before it is a mass-balance error; it is still clamped to its bounds.
+    pub fn complete_with_volume_tolerance(
+        &mut self,
+        network: &Network,
+        timestep: &Timestep,
+        relative_tolerance: f64,
+    ) -> Result<(), StateError> {
         for node in network.nodes().iter() {
             if let Node::Storage(storage) = node {
                 let node_index = node.index();
                 let min_volume = storage.get_min_volume(self)?;
                 let max_volume = storage.get_max_volume(self)?;
 
-                self.network.finalise_node_volume(&node_index, min_volume, max_volume)?;
+                self.network
+                    .finalise_node_volume(&node_index, min_volume, max_volume, relative_tolerance)?;
             }
         }
 
@@ -1170,8 +1185,12 @@ impl State {
             let node_index = node.index();
             let min_volume = node.get_min_volume(self)?;
             let max_volume = node.get_max_volume(self)?;
-            self.network
-                .finalise_virtual_storage_node_volume(&node_index, min_volume, max_volume)?;
+            self.network.finalise_virtual_storage_node_volume(
+                &node_index,
+                min_volume,
+                max_volume,
+                relative_tolerance,
+            )?;
         }
 
         Ok(())

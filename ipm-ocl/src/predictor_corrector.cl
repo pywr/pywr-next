@@ -561,13 +561,20 @@ __kernel void ipm_steps(
     }
     for (uint s = 0; s < num_steps; s++) {
         uint outcome = step(CONTEXT, lp_reals, lp_uints, tol_primal, tol_dual, tol_optimality);
-        if (outcome != RUNNING) {
-            LP_UINT(STATUS) = outcome;
-            return;
+        if (outcome == RUNNING) {
+            LP_UINT(ITERATIONS) += 1;
+            if (LP_UINT(ITERATIONS) >= max_iterations) {
+                outcome = ITERATION_LIMIT;
+            }
         }
-        LP_UINT(ITERATIONS) += 1;
-        if (LP_UINT(ITERATIONS) >= max_iterations) {
-            LP_UINT(STATUS) = ITERATION_LIMIT;
+        if (outcome != RUNNING) {
+            // A program that is not optimal is returned to its best iterate, where it has one.
+            if (outcome != OPTIMAL && isfinite(LP_REAL(BEST_MERIT))) {
+                for (uint col = 0; col < ncols; col++) {
+                    COL(X, col) = COL(BEST_X, col);
+                }
+            }
+            LP_UINT(STATUS) = outcome;
             return;
         }
     }

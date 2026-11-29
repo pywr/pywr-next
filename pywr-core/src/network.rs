@@ -240,6 +240,14 @@ impl NetworkTimings {
                 "Solver::iterations"
             );
         }
+        if self.solve.not_optimal > 0 {
+            info!(
+                "{: <24} | {} of {} programs used their best iterate",
+                "Solver::not optimal",
+                self.solve.not_optimal,
+                iterations.solves()
+            );
+        }
 
         // Difference between total and the parts counted in the timings
         let not_counted = total_duration

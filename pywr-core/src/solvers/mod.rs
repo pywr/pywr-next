@@ -147,6 +147,9 @@ pub struct SolverTimings {
     pub save_solution: Duration,
     /// The iterations taken by the solver, where it reports them.
     pub iterations: IterationStats,
+    /// The number of programs that were not solved to optimality and whose best iterate was used
+    /// instead. Only an interior point solver set to make its best effort does this.
+    pub not_optimal: u64,
 }
 
 impl SolverTimings {
@@ -171,6 +174,7 @@ impl AddAssign for SolverTimings {
         self.solve += rhs.solve;
         self.save_solution += rhs.save_solution;
         self.iterations += rhs.iterations;
+        self.not_optimal += rhs.not_optimal;
     }
 }
 

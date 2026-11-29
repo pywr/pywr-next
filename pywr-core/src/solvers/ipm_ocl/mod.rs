@@ -97,6 +97,8 @@ pub struct ClIpmSolver<T: ClReal> {
     selection: Selection,
     tolerances: Tolerances,
     max_iterations: NonZeroUsize,
+    best_effort: bool,
+    volume_tolerance: f64,
 }
 
 pub type ClIpmF32Solver = ClIpmSolver<f32>;
@@ -174,6 +176,8 @@ impl<P: Precision> MultiStateSolverConfig for ClIpmSolverSettings<P> {
             selection,
             tolerances: self.tolerances(),
             max_iterations: self.max_iterations(),
+            best_effort: self.best_effort(),
+            volume_tolerance: self.volume_tolerance(),
         }))
     }
 }
@@ -188,6 +192,8 @@ impl<T: ClReal + Into<f64>> MultiStateSolver for ClIpmSolver<T> {
         let selection = &self.selection;
         let tolerances = &self.tolerances;
         let max_iterations = self.max_iterations;
+        let best_effort = self.best_effort;
+        let volume_tolerance = self.volume_tolerance;
 
         // Give each chunk its own states.
         let mut chunk_states = Vec::with_capacity(self.chunks.len());
@@ -221,7 +227,7 @@ impl<T: ClReal + Into<f64>> MultiStateSolver for ClIpmSolver<T> {
                     .map_err(ocl_solve_error)?;
                 timings.solve += now.elapsed();
 
-                record_lp_status(solution.status, chunk.first_scenario, &mut timings)?;
+                record_lp_status(solution.status, chunk.first_scenario, best_effort, &mut timings)?;
 
                 let start_save_solution = Instant::now();
                 let n = states.len();
@@ -232,7 +238,7 @@ impl<T: ClReal + Into<f64>> MultiStateSolver for ClIpmSolver<T> {
                         let col = chunk.built[0].col_for_edge(&edge.index());
                         network_state.add_flow(edge, timestep, solution.x[col * n + s].into())?;
                     }
-                    state.complete(network, timestep)?;
+                    state.complete_with_volume_tolerance(network, timestep, volume_tolerance)?;
                 }
                 timings.save_solution += start_save_solution.elapsed();
 
