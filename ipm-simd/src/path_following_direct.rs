@@ -52,6 +52,14 @@ const STEP_FRACTION: f64 = 0.995;
 /// normal matrix from being dominated by columns whose `x` grows without limit.
 const PRIMAL_REGULARISATION: f64 = 1e-10;
 
+/// The dual regularisation `delta`, added to the diagonal of the normal matrix for each equality
+/// row. An equality row's dual is free, so nothing else limits how far a step moves it. Where an
+/// equality fixes a flow, as a row `0 <= x <= 0` does, that flow's dual `z` and the row's dual can
+/// then grow together without limit as `x` approaches zero, until rounding error in the dual
+/// residual stops the solve converging. This bounds each step's change in the dual by about
+/// `1 / delta` times the primal residual.
+const DUAL_REGULARISATION: f64 = 1e-8;
+
 /// How nearly an iterate must satisfy the conditions of a ray, relative to its size.
 ///
 /// A ray of the duals shows that no primal point is feasible, and a ray of the primal shows the
@@ -694,8 +702,12 @@ pub fn normal_eqn_step<T: Lanes>(
         // then the merit may fall slowly while the solve is still making progress.
         let feasible = rel_primal <= ACCEPTABLE_MULTIPLE * tolerances.primal_feasibility
             && rel_dual <= ACCEPTABLE_MULTIPLE * tolerances.dual_feasibility;
+        // Once an acceptable iterate has been found, a step that does not improve on it counts
+        // as stalled even if it has left the feasible region: the iterates can be lost to
+        // rounding error near the solution, and the solve should then stop at the best one.
         let best_merit = progress.best_merit[lane];
-        if !finite || (feasible && merit >= PROGRESS_FRACTION * best_merit) {
+        let had_acceptable = best_merit <= ACCEPTABLE_MULTIPLE;
+        if !finite || ((feasible || had_acceptable) && merit >= PROGRESS_FRACTION * best_merit) {
             progress.stalled[lane] += 1;
         } else {
             progress.stalled[lane] = 0;
@@ -705,9 +717,13 @@ pub fn normal_eqn_step<T: Lanes>(
             improved |= 1 << lane;
         }
 
+        // An acceptable iterate is nearly feasible in both the primal and the dual, so a ray
+        // found after one is rounding error rather than a proof of infeasibility.
+        let acceptable = progress.best_merit[lane] <= ACCEPTABLE_MULTIPLE;
         *outcome = if finite && merit <= 1.0 {
             Some(LpOutcome::Optimal)
         } else if finite
+            && !acceptable
             && rel_primal > tolerances.primal_feasibility
             && dual_size * RAY_TOLERANCE > 1.0 + norm_c.lane(lane)
             && dobj < -RAY_TOLERANCE * dual_size
@@ -717,6 +733,7 @@ pub fn normal_eqn_step<T: Lanes>(
             // which shows no primal point is feasible.
             Some(LpOutcome::PrimalInfeasible)
         } else if finite
+            && !acceptable
             && rel_dual > tolerances.dual_feasibility
             && primal_size * RAY_TOLERANCE > 1.0 + norm_b.lane(lane)
             && pobj > RAY_TOLERANCE * primal_size
@@ -786,7 +803,9 @@ pub fn normal_eqn_step<T: Lanes>(
             inv_q[row] = has_lower / (has_lower * vars.q[row] + (one - has_lower));
             // `E` is zero for an equality row and for a free row.
             e[row] = has_slack / (vars.v[row] * inv_su[row] + vars.q[row] * inv_sl[row] + (one - has_slack));
-            diag[row] = e[row] + rows.free[row] * T::splat(FREE_ROW_DIAGONAL);
+            let equality = (one - has_slack) * (one - rows.free[row]);
+            diag[row] =
+                e[row] + rows.free[row] * T::splat(FREE_ROW_DIAGONAL) + equality * T::splat(DUAL_REGULARISATION);
         }
     }
     normal_matrix_cholesky_decomposition(

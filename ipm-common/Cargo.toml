@@ -11,4 +11,5 @@ license.workspace = true
 [dependencies]
 nalgebra-sparse = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+# Captured programs must be read back exactly: a solve can depend on the last bit of a value.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
