@@ -24,6 +24,25 @@ def build_problem() -> ModelProblem:
 # ANCHOR_END: build
 
 
+# ANCHOR: describe
+def describe_variables(problem: ModelProblem) -> None:
+    """Print each variable, the positions of its values, and their labels."""
+    for variable in problem.variables:
+        print(
+            f"{variable.name} ({variable.config_type}) groups={variable.groups}: "
+            f"f64 values {variable.f64.start}..{variable.f64.stop} {variable.f64_labels}"
+        )
+
+    # Labels for every value, e.g. to name the columns of a table of samples
+    print(problem.labels_f64)
+
+    for group, variables in problem.variable_groups().items():
+        print(f"{group}: {[v.name for v in variables]}")
+
+
+# ANCHOR_END: describe
+
+
 def dominates(a: list[float], b: list[float]) -> bool:
     """Whether objective values `a` dominate `b`, when all objectives are minimised."""
     return all(x <= y for x, y in zip(a, b, strict=True)) and any(
@@ -75,6 +94,7 @@ def random_search(
 if __name__ == "__main__":
     problem = build_problem()
     print(problem)
+    describe_variables(problem)
 
     results = random_search(problem, num_samples=50)
     for sample, evaluation in sorted(results, key=lambda result: result[0]):

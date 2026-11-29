@@ -11,7 +11,9 @@
 use crate::models::{
     Model, ModelResult, ModelRunError, MultiNetworkModel, MultiNetworkModelResult, MultiNetworkModelRunError,
 };
-use crate::network_variable_config::{MultiNetworkVariableConfig, NetworkVariableConfig, NetworkVariableConfigError};
+use crate::network_variable_config::{
+    MultiNetworkVariableConfig, NetworkVariableConfig, NetworkVariableConfigError, VariableInfo,
+};
 use crate::parameters::VariableParameterValues;
 use crate::recorders::RecorderAggregationError;
 use crate::solvers::SolverConfig;
@@ -253,6 +255,11 @@ impl ModelProblem {
     /// The upper bounds of the variable values.
     pub fn upper_bounds(&self) -> Result<VariableParameterValues, NetworkVariableConfigError> {
         self.variables.upper_bounds(self.model.network())
+    }
+
+    /// Describe each variable and the position of its values, in order.
+    pub fn describe_variables(&self) -> Result<Vec<VariableInfo>, NetworkVariableConfigError> {
+        self.variables.describe(self.model.network())
     }
 
     /// Evaluate the problem by running the model with the given variable values, and returning
@@ -515,6 +522,11 @@ impl MultiNetworkModelProblem {
     /// The upper bounds of the variable values.
     pub fn upper_bounds(&self) -> Result<VariableParameterValues, NetworkVariableConfigError> {
         self.variables.upper_bounds(&self.model)
+    }
+
+    /// Describe each variable and the position of its values, in the order the values are given.
+    pub fn describe_variables(&self) -> Result<Vec<VariableInfo>, NetworkVariableConfigError> {
+        self.variables.describe(&self.model)
     }
 
     /// Evaluate the problem by running the model with the given variable values, and returning
@@ -863,6 +875,30 @@ mod tests {
         for scenario_values in values {
             assert_approx_eq!(&[f64], &scenario_values.unwrap().f64, &[0.5, 0.2]);
         }
+    }
+
+    #[test]
+    /// Test that variables from two networks are described in the order of the values.
+    fn test_multi_network_describe_variables() {
+        let mut builder = test_multi_network_builder();
+        builder.objective(NetworkObjective::new(
+            "network1",
+            Objective::new("mean-demand", ObjectiveSense::Minimise),
+        ));
+        let problem = builder.build().unwrap();
+
+        let infos = problem.describe_variables().unwrap();
+        let summary: Vec<_> = infos
+            .iter()
+            .map(|info| (info.network.as_deref(), info.parameter.as_str(), info.f64.clone()))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (Some("network2"), "demand-factor", 0..1),
+                (Some("network1"), "demand-factor", 1..2),
+            ]
+        );
     }
 
     #[test]

@@ -119,6 +119,67 @@ fn test_build_model_problem_incorrect_variable_config_type() {
 }
 
 #[test]
+fn test_build_model_problem_variable_metadata() {
+    let config: ProblemConfig = serde_json::from_str(
+        r#"{
+            "variables": [
+                {
+                    "name": "demand",
+                    "groups": ["demands", "network"],
+                    "description": "The demand of the output",
+                    "config": {"type": "ActivationFunction", "activation": {"type": "Unit", "min": 0.0, "max": 20.0}}
+                }
+            ],
+            "objectives": [{"output": "mean-demand", "sense": "Minimise"}]
+        }"#,
+    )
+    .unwrap();
+
+    let problem = build_model_problem(&config).unwrap();
+    let infos = problem.describe_variables().unwrap();
+
+    assert_eq!(infos.len(), 1);
+    assert_eq!(infos[0].parameter, "demand");
+    assert_eq!(infos[0].config_type, "ActivationFunction");
+    assert_eq!(infos[0].metadata.groups, vec!["demands", "network"]);
+    assert_eq!(
+        infos[0].metadata.description.as_deref(),
+        Some("The demand of the output")
+    );
+
+    // A config without the fields does not serialise them
+    let config = ProblemConfig::from_path(tests_dir().join("problem1-config.json")).unwrap();
+    let data = serde_json::to_string(&config).unwrap();
+    assert!(!data.contains("groups"));
+    assert!(!data.contains("description"));
+}
+
+#[test]
+fn test_build_model_problem_duplicate_group() {
+    let config: ProblemConfig = serde_json::from_str(
+        r#"{
+            "variables": [
+                {
+                    "name": "demand",
+                    "groups": ["demands", "demands"],
+                    "config": {"type": "ActivationFunction", "activation": {"type": "Unit", "min": 0.0, "max": 20.0}}
+                }
+            ],
+            "objectives": [{"output": "mean-demand", "sense": "Minimise"}]
+        }"#,
+    )
+    .unwrap();
+
+    let result = build_model_problem(&config);
+    assert!(matches!(
+        result,
+        Err(SchemaError::CoreNetworkVariableConfigBuilderError(
+            NetworkVariableConfigBuilderError::DuplicateGroupName { .. }
+        ))
+    ));
+}
+
+#[test]
 fn test_build_model_problem_network_not_allowed() {
     let config: ProblemConfig = serde_json::from_str(
         r#"{
@@ -139,6 +200,16 @@ fn test_build_and_evaluate_multi_network_model_problem() {
 
     // The variables are in the order they are listed: the demand of network2, then network1
     assert_eq!(problem.size().unwrap(), (2, 0));
+    let networks: Vec<_> = problem
+        .describe_variables()
+        .unwrap()
+        .into_iter()
+        .map(|info| info.network)
+        .collect();
+    assert_eq!(
+        networks,
+        vec![Some("network2".to_string()), Some("network1".to_string())]
+    );
     assert_values_eq(&problem.lower_bounds().unwrap().f64, &[0.0, 0.0]);
     assert_values_eq(&problem.upper_bounds().unwrap().f64, &[30.0, 20.0]);
 

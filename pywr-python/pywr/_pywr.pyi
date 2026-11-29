@@ -278,6 +278,33 @@ class ModelProblem:
         """The upper bounds of the float and integer variable values."""
 
     @property
+    def variables(self) -> list[ProblemVariable]:
+        """The problem's variables, in the order of their values."""
+
+    @property
+    def labels_f64(self) -> list[str]:
+        """A label for each float value, of the form `name[label]`.
+
+        The labels do not include the network, so they may repeat in a multi-network model.
+        """
+
+    @property
+    def labels_u64(self) -> list[str]:
+        """A label for each integer value, of the form `name[label]`.
+
+        The labels do not include the network, so they may repeat in a multi-network model.
+        """
+
+    def variable_groups(self) -> dict[str, list[ProblemVariable]]:
+        """A dictionary from each group name to the variables in that group."""
+
+    def describe_json(self) -> str:
+        """The description of the problem's variables as a JSON string.
+
+        The JSON mirrors the variable descriptions, and its format is not yet stable.
+        """
+
+    @property
     def objective_names(self) -> list[str]:
         """The names of the outputs used as objectives."""
 
@@ -348,6 +375,33 @@ class MultiNetworkModelProblem:
         """The upper bounds of the float and integer variable values."""
 
     @property
+    def variables(self) -> list[ProblemVariable]:
+        """The problem's variables, in the order of their values."""
+
+    @property
+    def labels_f64(self) -> list[str]:
+        """A label for each float value, of the form `name[label]`.
+
+        The labels do not include the network, so they may repeat in a multi-network model.
+        """
+
+    @property
+    def labels_u64(self) -> list[str]:
+        """A label for each integer value, of the form `name[label]`.
+
+        The labels do not include the network, so they may repeat in a multi-network model.
+        """
+
+    def variable_groups(self) -> dict[str, list[ProblemVariable]]:
+        """A dictionary from each group name to the variables in that group."""
+
+    def describe_json(self) -> str:
+        """The description of the problem's variables as a JSON string.
+
+        The JSON mirrors the variable descriptions, and its format is not yet stable.
+        """
+
+    @property
     def objective_names(self) -> list[str]:
         """The names of the outputs used as objectives."""
 
@@ -406,6 +460,64 @@ class MultiNetworkModelProblem:
             solver_name: The name of the solver to use.
             solver_kwargs: Optional keyword arguments to pass to the solver.
         """
+
+class ProblemVariable:
+    """A variable of an optimisation problem, and the position of its values."""
+
+    @property
+    def name(self) -> str:
+        """The name of the variable parameter."""
+
+    @property
+    def network(self) -> str | None:
+        """The name of the network of the parameter, or `None` for a single-network model."""
+
+    @property
+    def config_type(self) -> str:
+        """The type of the variable config, such as `"MonthlyProfile"`."""
+
+    @property
+    def groups(self) -> list[str]:
+        """The names of the groups of related variables this variable belongs to."""
+
+    @property
+    def description(self) -> str | None:
+        """A description of what the variable controls, if one was given."""
+
+    @property
+    def f64(self) -> slice:
+        """The positions of the variable's values in the problem's float values."""
+
+    @property
+    def u64(self) -> slice:
+        """The positions of the variable's values in the problem's integer values."""
+
+    @property
+    def f64_labels(self) -> list[str]:
+        """A label for each of the variable's float values, such as `"Jan"`."""
+
+    @property
+    def u64_labels(self) -> list[str]:
+        """A label for each of the variable's integer values, such as `"point[0].day"`."""
+
+    @property
+    def links(self) -> list[ValueLink]:
+        """Links between the variable's values that describe one thing."""
+
+class ValueLink:
+    """Values of a variable that describe one thing, such as an RBF profile point."""
+
+    @property
+    def name(self) -> str:
+        """The name of the thing the values describe, such as `"point[0]"`."""
+
+    @property
+    def f64(self) -> list[int]:
+        """The positions of the linked values in the problem's float values."""
+
+    @property
+    def u64(self) -> list[int]:
+        """The positions of the linked values in the problem's integer values."""
 
 class Evaluation:
     """The result of evaluating a `ModelProblem` or `MultiNetworkModelProblem`."""

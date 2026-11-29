@@ -1,9 +1,10 @@
 use crate::models::MultiNetworkModel;
 use crate::network::{Network, NetworkState};
 use crate::parameters::{
-    Parameter, ParameterIndex, ParameterName, ParameterState, ParameterStates, VariableConfig, VariableParameter,
-    VariableParameterError, VariableParameterValues,
+    Parameter, ParameterIndex, ParameterName, ParameterState, ParameterStates, VariableConfig, VariableDescription,
+    VariableParameter, VariableParameterError, VariableParameterValues,
 };
+use std::collections::HashSet;
 use std::ops::Range;
 use thiserror::Error;
 
@@ -93,6 +94,67 @@ struct VariableEntry {
     name: ParameterName,
     index: VariableParameterIndex,
     config: Box<dyn VariableConfig>,
+    metadata: VariableMetadata,
+}
+
+/// Information about a variable given by the user, which Pywr does not interpret.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct VariableMetadata {
+    /// The names of the groups of related variables this variable belongs to.
+    pub groups: Vec<String>,
+    /// A description of what the variable controls.
+    pub description: Option<String>,
+}
+
+/// A description of a variable and the position of its values in the flat vectors of values.
+///
+/// See [`NetworkVariableConfig::describe`] and [`MultiNetworkVariableConfig::describe`].
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct VariableInfo {
+    /// The name of the variable parameter.
+    pub parameter: String,
+    /// The name of the network the parameter belongs to, for a multi-network model.
+    pub network: Option<String>,
+    /// The type of the variable config (see [`VariableConfig::config_type`]).
+    pub config_type: &'static str,
+    #[serde(flatten)]
+    pub metadata: VariableMetadata,
+    /// The positions of the variable's values in the f64 values.
+    pub f64: Range<usize>,
+    /// The positions of the variable's values in the u64 values.
+    pub u64: Range<usize>,
+    /// The labels and links of the values. The links give positions in the flat vectors of
+    /// values, not within the variable.
+    #[serde(flatten)]
+    pub values: VariableDescription,
+}
+
+impl VariableInfo {
+    /// Move the variable's values to start at the given positions in the flat vectors.
+    ///
+    /// The variable's values must currently start at zero.
+    fn place(mut self, offset_f64: usize, offset_u64: usize) -> Self {
+        self.f64 = offset_f64..offset_f64 + self.f64.len();
+        self.u64 = offset_u64..offset_u64 + self.u64.len();
+        self.values.shift_links(offset_f64, offset_u64);
+        self
+    }
+
+    /// A label for each f64 value, of the form `parameter[label]`.
+    pub fn flat_f64_labels(&self) -> impl Iterator<Item = String> + '_ {
+        self.values
+            .f64_labels
+            .iter()
+            .map(|label| format!("{}[{label}]", self.parameter))
+    }
+
+    /// A label for each u64 value, of the form `parameter[label]`.
+    pub fn flat_u64_labels(&self) -> impl Iterator<Item = String> + '_ {
+        self.values
+            .u64_labels
+            .iter()
+            .map(|label| format!("{}[{label}]", self.parameter))
+    }
 }
 
 /// The variable configuration for a network.
@@ -129,6 +191,47 @@ impl NetworkVariableConfig {
         self.entries
             .iter()
             .map(|entry| Ok(entry.index.variable(network)?.size(entry.config.as_ref())))
+            .collect()
+    }
+
+    /// Describe each variable and the position of its values, in order.
+    pub fn describe(&self, network: &Network) -> Result<Vec<VariableInfo>, NetworkVariableConfigError> {
+        let mut offset_f64: usize = 0;
+        let mut offset_u64: usize = 0;
+
+        let infos = self
+            .describe_unplaced(network)?
+            .into_iter()
+            .map(|info| {
+                let info = info.place(offset_f64, offset_u64);
+                offset_f64 = info.f64.end;
+                offset_u64 = info.u64.end;
+                info
+            })
+            .collect();
+
+        Ok(infos)
+    }
+
+    /// Describe each variable, in order, with the positions of its values starting at zero.
+    fn describe_unplaced(&self, network: &Network) -> Result<Vec<VariableInfo>, NetworkVariableConfigError> {
+        self.entries
+            .iter()
+            .map(|entry| {
+                let variable = entry.index.variable(network)?;
+                let config = entry.config.as_ref();
+                let (size_f64, size_u64) = variable.size(config);
+
+                Ok(VariableInfo {
+                    parameter: entry.name.to_string(),
+                    network: None,
+                    config_type: config.config_type(),
+                    metadata: entry.metadata.clone(),
+                    f64: 0..size_f64,
+                    u64: 0..size_u64,
+                    values: variable.describe(config),
+                })
+            })
             .collect()
     }
 
@@ -283,6 +386,10 @@ pub enum NetworkVariableConfigBuilderError {
         #[source]
         source: VariableParameterError,
     },
+    #[error("Variable `{0}` has an empty group name.")]
+    EmptyGroupName(ParameterName),
+    #[error("Variable `{name}` lists the group `{group}` more than once.")]
+    DuplicateGroupName { name: ParameterName, group: Box<str> },
 }
 
 pub struct NetworkVariableConfigBuilder<'n> {
@@ -303,10 +410,37 @@ impl<'n> NetworkVariableConfigBuilder<'n> {
     /// An error is returned if the parameter does not exist, cannot be a variable, has already been
     /// added, or if the configuration is not valid for the parameter.
     pub fn add_variable_config(
-        mut self,
+        self,
         parameter_name: &ParameterName,
         config: Box<dyn VariableConfig>,
     ) -> Result<Self, NetworkVariableConfigBuilderError> {
+        self.add_variable_config_with_metadata(parameter_name, config, VariableMetadata::default())
+    }
+
+    /// Add a variable parameter, its configuration and its metadata.
+    ///
+    /// As [`Self::add_variable_config`], but an error is also returned if a group name in the
+    /// metadata is empty or repeated.
+    pub fn add_variable_config_with_metadata(
+        mut self,
+        parameter_name: &ParameterName,
+        config: Box<dyn VariableConfig>,
+        metadata: VariableMetadata,
+    ) -> Result<Self, NetworkVariableConfigBuilderError> {
+        if metadata.groups.iter().any(String::is_empty) {
+            return Err(NetworkVariableConfigBuilderError::EmptyGroupName(
+                parameter_name.clone(),
+            ));
+        }
+
+        let mut groups = HashSet::with_capacity(metadata.groups.len());
+        if let Some(group) = metadata.groups.iter().find(|group| !groups.insert(group.as_str())) {
+            return Err(NetworkVariableConfigBuilderError::DuplicateGroupName {
+                name: parameter_name.clone(),
+                group: group.as_str().into(),
+            });
+        }
+
         if self.entries.iter().any(|entry| &entry.name == parameter_name) {
             return Err(NetworkVariableConfigBuilderError::DuplicateParameter(
                 parameter_name.clone(),
@@ -338,6 +472,7 @@ impl<'n> NetworkVariableConfigBuilder<'n> {
             name: parameter_name.clone(),
             index,
             config,
+            metadata,
         });
 
         Ok(self)
@@ -378,6 +513,43 @@ impl MultiNetworkVariableConfig {
     pub fn size(&self, model: &MultiNetworkModel) -> Result<(usize, usize), NetworkVariableConfigError> {
         let locations = self.locations(model)?;
         Ok(total_size(&locations))
+    }
+
+    /// Describe each variable and the position of its values, in the order the values are given.
+    pub fn describe(&self, model: &MultiNetworkModel) -> Result<Vec<VariableInfo>, NetworkVariableConfigError> {
+        self.check_model(model)?;
+
+        let mut network_infos = self
+            .networks
+            .iter()
+            .enumerate()
+            .map(|(idx, config)| {
+                let mut infos = config.describe_unplaced(network(model, idx)?)?;
+                let name = model.get_network_name(idx).map(str::to_string);
+                infos.iter_mut().for_each(|info| info.network = name.clone());
+                Ok(infos.into_iter())
+            })
+            .collect::<Result<Vec<_>, NetworkVariableConfigError>>()?;
+
+        let mut offset_f64: usize = 0;
+        let mut offset_u64: usize = 0;
+
+        let infos = self
+            .order
+            .iter()
+            .map(|&network_idx| {
+                // Each network's config has one entry for each time its index appears in `order`
+                let info = network_infos[network_idx]
+                    .next()
+                    .expect("Variable missing from its network's config.")
+                    .place(offset_f64, offset_u64);
+                offset_f64 = info.f64.end;
+                offset_u64 = info.u64.end;
+                info
+            })
+            .collect();
+
+        Ok(infos)
     }
 
     /// The lower bounds of the variable values, in the same order as the values.
@@ -614,10 +786,24 @@ impl<'m> MultiNetworkVariableConfigBuilder<'m> {
     /// An error is returned if the network does not exist, or if the parameter can not be added
     /// to the network's variable config (see [`NetworkVariableConfigBuilder::add_variable_config`]).
     pub fn add_variable_config(
+        self,
+        network_name: &str,
+        parameter_name: &ParameterName,
+        config: Box<dyn VariableConfig>,
+    ) -> Result<Self, MultiNetworkVariableConfigBuilderError> {
+        self.add_variable_config_with_metadata(network_name, parameter_name, config, VariableMetadata::default())
+    }
+
+    /// Add a variable parameter of the network `network_name`, its configuration and its metadata.
+    ///
+    /// See [`Self::add_variable_config`] and
+    /// [`NetworkVariableConfigBuilder::add_variable_config_with_metadata`].
+    pub fn add_variable_config_with_metadata(
         mut self,
         network_name: &str,
         parameter_name: &ParameterName,
         config: Box<dyn VariableConfig>,
+        metadata: VariableMetadata,
     ) -> Result<Self, MultiNetworkVariableConfigBuilderError> {
         let network_not_found = || MultiNetworkVariableConfigBuilderError::NetworkNotFound(network_name.to_string());
 
@@ -633,11 +819,10 @@ impl<'m> MultiNetworkVariableConfigBuilder<'m> {
             .and_then(Option::take)
             .ok_or_else(network_not_found)?;
 
-        let builder = builder.add_variable_config(parameter_name, config).map_err(|source| {
-            MultiNetworkVariableConfigBuilderError::NetworkError {
-                network: network_name.to_string(),
-                source,
-            }
+        let result = builder.add_variable_config_with_metadata(parameter_name, config, metadata);
+        let builder = result.map_err(|source| MultiNetworkVariableConfigBuilderError::NetworkError {
+            network: network_name.to_string(),
+            source,
         })?;
 
         self.networks[network_idx] = Some(builder);
