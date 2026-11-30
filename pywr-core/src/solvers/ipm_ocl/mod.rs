@@ -331,9 +331,9 @@ impl BuiltSolver {
 
                     SolverSolveError::EdgeError {
                         from_name: from_node.name().to_string(),
-                        from_sub_name: from_node.sub_name().map(|s| s.to_string()),
+                        from_sub_name: from_node.sub_name().to_string(),
                         to_name: to_node.name().to_string(),
-                        to_sub_name: to_node.sub_name().map(|s| s.to_string()),
+                        to_sub_name: to_node.sub_name().to_string(),
                         source,
                     }
                 })?;

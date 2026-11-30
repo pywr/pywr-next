@@ -373,6 +373,10 @@ impl VirtualStorageNode {
 
 #[cfg(feature = "core")]
 impl VirtualStorageNode {
+    /// The pywr-core virtual storage node this node adds.
+    fn core_node(&self) -> UnresolvedNode {
+        UnresolvedNode::new(&self.meta.name, "virtual_storage")
+    }
     /// This returns the node indices for flow constraints based on the nodes referenced in this virtual storage node.
     ///
     /// Note that this is a private function, as it is not supported using this node itself
@@ -415,7 +419,7 @@ impl VirtualStorageNode {
                     .node_builder(&core_node)
                     .ok_or_else(|| SchemaError::CoreNodeNotFound {
                         name: core_node.name().to_string(),
-                        sub_name: core_node.sub_name().map(str::to_string),
+                        sub_name: core_node.sub_name().to_string(),
                     })?;
 
                 if let Err(source) = node_builder.cost_agg_func(aggregation.into()) {
@@ -490,7 +494,7 @@ impl VirtualStorageNode {
         };
 
         let mut builder = VirtualStorageNodeBuilder::new(
-            self.meta.name.as_str(),
+            self.core_node(),
             &nodes,
             &factors,
             self.initial_volume.into(),
@@ -549,7 +553,7 @@ impl VirtualStorageNode {
             None => Self::DEFAULT_ATTRIBUTE,
         };
 
-        let name = UnresolvedNode::new(self.meta.name.as_str(), None);
+        let name = self.core_node();
 
         let metric = match attr {
             VirtualStorageNodeAttribute::Volume => UnresolvedMetricF64::VirtualStorageVolume(name),

@@ -1980,7 +1980,7 @@ mod core_tests {
 
         let rec = AssertionF64RecorderBuilder::new(
             "assert-demand1",
-            UnresolvedMetricF64::NodeInFlow("demand1".into()),
+            UnresolvedMetricF64::NodeInFlow(("demand1", "output").into()),
             expected_values,
         );
         network_builder.recorder(Box::new(rec));
@@ -2143,7 +2143,7 @@ mod core_tests {
 
         let rec = AssertionF64RecorderBuilder::new(
             "assert-demand1",
-            UnresolvedMetricF64::NodeInFlow("demand1".into()),
+            UnresolvedMetricF64::NodeInFlow(("demand1", "output").into()),
             expected_values,
         );
         network_1.recorder(Box::new(rec));
@@ -2159,7 +2159,7 @@ mod core_tests {
 
         let rec = AssertionF64RecorderBuilder::new(
             "assert-demand2",
-            UnresolvedMetricF64::NodeInFlow("demand2".into()),
+            UnresolvedMetricF64::NodeInFlow(("demand2", "output").into()),
             expected_values,
         );
         network_2.recorder(Box::new(rec));
@@ -2192,7 +2192,7 @@ mod core_tests {
 
         let rec = AssertionF64RecorderBuilder::new(
             "assert-demand1",
-            UnresolvedMetricF64::NodeInFlow("demand1".into()),
+            UnresolvedMetricF64::NodeInFlow(("demand1", "output").into()),
             expected_values,
         );
         network_1.recorder(Box::new(rec));
@@ -2208,7 +2208,7 @@ mod core_tests {
 
         let rec = AssertionF64RecorderBuilder::new(
             "assert-demand2",
-            UnresolvedMetricF64::NodeInFlow("demand2".into()),
+            UnresolvedMetricF64::NodeInFlow(("demand2", "output").into()),
             expected_values,
         );
         network_2.recorder(Box::new(rec));

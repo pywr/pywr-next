@@ -125,7 +125,7 @@ impl PiecewiseStorageNode {
 #[cfg(feature = "core")]
 impl PiecewiseStorageNode {
     fn step_sub_name(&self, i: usize) -> UnresolvedNode {
-        UnresolvedNode::new(self.meta.name.as_str(), Some(&format!("store-{i:02}")))
+        UnresolvedNode::new(self.meta.name.as_str(), &format!("store-{i:02}"))
     }
 
     pub fn input_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {
@@ -143,7 +143,7 @@ impl PiecewiseStorageNode {
         }
     }
     fn agg_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("agg-store"))
+        UnresolvedNode::new(&self.meta.name, "agg-store")
     }
 
     pub fn nodes_for_storage_constraints(&self) -> Result<Vec<UnresolvedNode>, SchemaError> {

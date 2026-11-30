@@ -111,22 +111,22 @@ impl WaterTreatmentWorksNode {
 #[cfg(feature = "core")]
 impl WaterTreatmentWorksNode {
     fn loss_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("loss"))
+        UnresolvedNode::new(&self.meta.name, "loss")
     }
 
     fn net_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("net"))
+        UnresolvedNode::new(&self.meta.name, "net")
     }
 
     fn net_soft_min_flow_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("net_soft_min_flow"))
+        UnresolvedNode::new(&self.meta.name, "net_soft_min_flow")
     }
 
     fn net_above_soft_min_flow_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("net_above_soft_min_flow"))
+        UnresolvedNode::new(&self.meta.name, "net_above_soft_min_flow")
     }
     fn agg_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("agg"))
+        UnresolvedNode::new(&self.meta.name, "agg")
     }
     pub fn input_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {
         if let Some(slot) = slot {

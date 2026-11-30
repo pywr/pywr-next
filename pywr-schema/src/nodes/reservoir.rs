@@ -416,26 +416,30 @@ impl ReservoirNode {
 
 #[cfg(feature = "core")]
 impl ReservoirNode {
+    /// The pywr-core storage node this node adds; its other parts add more.
+    fn core_node(&self) -> UnresolvedNode {
+        UnresolvedNode::new(&self.meta().name, "storage")
+    }
     /// The sub-name of the compensation link node.
     fn compensation_node_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.storage.meta.name, Some("compensation"))
+        UnresolvedNode::new(&self.storage.meta.name, "compensation")
     }
 
     /// The sub-name of the spill output node.
     fn spill_node_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.storage.meta.name, Some("spill"))
+        UnresolvedNode::new(&self.storage.meta.name, "spill")
     }
 
     /// The sub-name of the outflow link node.
     fn outflow_node_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.storage.meta.name, Some("outflow"))
+        UnresolvedNode::new(&self.storage.meta.name, "outflow")
     }
 
     pub fn input_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {
         if let Some(slot) = slot {
             Err(SchemaError::InputNodeSlotNotSupported { slot: slot.clone() })
         } else {
-            Ok(vec![self.meta().name.as_str().into()])
+            Ok(vec![self.core_node()])
         }
     }
 
@@ -445,7 +449,7 @@ impl ReservoirNode {
 
         let indices = match slot {
             ReservoirOutputNodeSlot::Storage => {
-                vec![self.meta().name.as_str().into()]
+                vec![self.core_node()]
             }
             ReservoirOutputNodeSlot::River => {
                 // If there is an outflow node, return its sub-name. Otherwise, return the storage node's name.
@@ -475,17 +479,17 @@ impl ReservoirNode {
 
     /// The sub-name of the rainfall node.
     fn rainfall_node_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.storage.meta.name, Some("rainfall"))
+        UnresolvedNode::new(&self.storage.meta.name, "rainfall")
     }
 
     /// The sub-name of the evaporation node.
     fn evaporation_node_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.storage.meta.name, Some("evaporation"))
+        UnresolvedNode::new(&self.storage.meta.name, "evaporation")
     }
 
     /// The sub-name of the leakage node.
     fn leakage_node_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.storage.meta.name, Some("leakage"))
+        UnresolvedNode::new(&self.storage.meta.name, "leakage")
     }
 
     pub fn nodes_for_flow_constraints(
@@ -509,7 +513,7 @@ impl ReservoirNode {
     }
 
     pub fn node_indices_for_storage_constraints(&self) -> Result<Vec<UnresolvedNode>, SchemaError> {
-        let nodes = vec![UnresolvedNode::new(self.meta().name.as_str(), None)];
+        let nodes = vec![self.core_node()];
         Ok(nodes)
     }
 
@@ -521,7 +525,7 @@ impl ReservoirNode {
         // Add storage node
         self.storage.add_to_network(network, args)?;
         // Storage node name
-        let storage_name = UnresolvedNode::new(self.meta().name.as_str(), None);
+        let storage_name = self.core_node();
 
         // Add a shared outflow link if either branch is configured to feed it.
         let outflow_name = if self.has_outflow_node() {
@@ -709,7 +713,7 @@ impl ReservoirNode {
         use_max_area: bool,
     ) -> Result<UnresolvedMetricF64, SchemaError> {
         // get the current storage
-        let storage_node = UnresolvedNode::new(self.meta().name.as_str(), None);
+        let storage_node = self.core_node();
 
         // the storage (absolute or relative) can be the current or max volume
         let current_storage = match (bathymetry.is_storage_proportional, use_max_area) {
@@ -793,21 +797,13 @@ impl ReservoirNode {
                             0.0.into()
                         }
                     }
-                    ReservoirNodeAttribute::Volume => {
-                        UnresolvedMetricF64::NodeVolume(UnresolvedNode::new(self.meta().name.as_str(), None))
+                    ReservoirNodeAttribute::Volume => UnresolvedMetricF64::NodeVolume(self.core_node()),
+                    ReservoirNodeAttribute::ProportionalVolume => {
+                        UnresolvedMetricF64::NodeProportionalVolume(self.core_node())
                     }
-                    ReservoirNodeAttribute::ProportionalVolume => UnresolvedMetricF64::NodeProportionalVolume(
-                        UnresolvedNode::new(self.meta().name.as_str(), None),
-                    ),
-                    ReservoirNodeAttribute::MaxVolume => {
-                        UnresolvedMetricF64::NodeMaxVolume(UnresolvedNode::new(self.meta().name.as_str(), None))
-                    }
-                    ReservoirNodeAttribute::MinVolume => {
-                        UnresolvedMetricF64::NodeMinVolume(UnresolvedNode::new(self.meta().name.as_str(), None))
-                    }
-                    ReservoirNodeAttribute::Cost => {
-                        UnresolvedMetricF64::NodeCost(UnresolvedNode::new(self.meta().name.as_str(), None))
-                    }
+                    ReservoirNodeAttribute::MaxVolume => UnresolvedMetricF64::NodeMaxVolume(self.core_node()),
+                    ReservoirNodeAttribute::MinVolume => UnresolvedMetricF64::NodeMinVolume(self.core_node()),
+                    ReservoirNodeAttribute::Cost => UnresolvedMetricF64::NodeCost(self.core_node()),
                 };
 
                 Ok(metric)

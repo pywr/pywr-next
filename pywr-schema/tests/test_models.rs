@@ -216,7 +216,7 @@ fn test_parameter_reading_the_node_attribute_it_sets() {
     assert!(
         messages.iter().any(|m| m.starts_with("Circular")
             && m.contains(
-                "`demand-max-flow` reads the MaxFlow of node `demand`, which is calculated from `demand-max-flow`"
+                "`demand-max-flow` reads the MaxFlow of node `demand[output]`, which is calculated from `demand-max-flow`"
             )),
         "{messages:#?}"
     );

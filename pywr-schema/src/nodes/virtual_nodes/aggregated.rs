@@ -168,7 +168,7 @@ impl AggregatedNode {
 #[cfg(feature = "core")]
 impl AggregatedNode {
     fn name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, None)
+        UnresolvedNode::new(&self.meta.name, "aggregated")
     }
 
     pub fn add_to_network(
@@ -366,7 +366,7 @@ impl AggregatedStorageNode {
 #[cfg(feature = "core")]
 impl AggregatedStorageNode {
     fn name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, None)
+        UnresolvedNode::new(&self.meta.name, "aggregated_storage")
     }
 
     pub fn add_to_network(

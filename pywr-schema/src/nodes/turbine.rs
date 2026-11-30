@@ -131,7 +131,7 @@ impl TurbineNode {
 #[cfg(feature = "core")]
 impl TurbineNode {
     fn name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, None)
+        UnresolvedNode::new(&self.meta.name, "link")
     }
 
     pub fn input_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {
