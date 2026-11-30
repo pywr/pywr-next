@@ -770,7 +770,7 @@ mod tests {
     fn test_array2_recorder() {
         let mut model_builder = simple_model(2, None);
 
-        let rec = Array2RecorderBuilder::new("test", UnresolvedMetricF64::NodeOutFlow("input".into()));
+        let rec = Array2RecorderBuilder::new("test", UnresolvedMetricF64::NodeOutFlow(("input", "input").into()));
 
         model_builder.network_builder().recorder(Box::new(rec));
 

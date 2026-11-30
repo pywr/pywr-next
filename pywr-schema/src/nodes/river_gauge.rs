@@ -71,11 +71,11 @@ impl RiverGaugeNode {
 #[cfg(feature = "core")]
 impl RiverGaugeNode {
     fn mrf_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("mrf"))
+        UnresolvedNode::new(&self.meta.name, "mrf")
     }
 
     fn bypass_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("bypass"))
+        UnresolvedNode::new(&self.meta.name, "bypass")
     }
 
     pub fn input_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {

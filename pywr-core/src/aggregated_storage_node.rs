@@ -19,13 +19,13 @@ impl AggregatedStorageNode {
 
     /// Get a node's sub-name
     #[must_use]
-    pub fn sub_name(&self) -> Option<&str> {
+    pub fn sub_name(&self) -> &str {
         self.meta.sub_name()
     }
 
     /// Get a node's full name
     #[must_use]
-    pub fn full_name(&self) -> (&str, Option<&str>) {
+    pub fn full_name(&self) -> (&str, &str) {
         self.meta.full_name()
     }
 
@@ -74,7 +74,7 @@ impl AggregatedStorageNodeBuilder {
     }
 
     pub fn sub_name(&mut self, sub_name: &str) -> &mut Self {
-        self.name.set_sub_name(Some(sub_name));
+        self.name.set_sub_name(sub_name);
         self
     }
 

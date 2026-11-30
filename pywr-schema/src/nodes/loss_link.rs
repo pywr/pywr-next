@@ -177,11 +177,11 @@ impl LossLinkNode {
 #[cfg(feature = "core")]
 impl LossLinkNode {
     fn loss_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("loss"))
+        UnresolvedNode::new(&self.meta.name, "loss")
     }
 
     fn net_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("net"))
+        UnresolvedNode::new(&self.meta.name, "net")
     }
 
     pub fn input_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {
@@ -209,7 +209,7 @@ impl LossLinkNode {
         }
     }
     fn agg_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("agg"))
+        UnresolvedNode::new(&self.meta.name, "agg")
     }
 
     pub fn nodes_for_flow_constraints(

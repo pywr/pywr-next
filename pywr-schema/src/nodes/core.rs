@@ -98,18 +98,22 @@ impl InputNode {
 
 #[cfg(feature = "core")]
 impl InputNode {
+    /// The pywr-core input node this node adds.
+    fn core_node(&self) -> UnresolvedNode {
+        UnresolvedNode::new(&self.meta.name, "input")
+    }
     pub fn input_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {
         if let Some(slot) = slot {
             Err(SchemaError::InputNodeSlotNotSupported { slot: slot.clone() })
         } else {
-            Ok(vec![UnresolvedNode::new(self.meta.name.as_str(), None)])
+            Ok(vec![self.core_node()])
         }
     }
     pub fn output_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {
         if let Some(slot) = slot {
             Err(SchemaError::OutputNodeSlotNotSupported { slot: slot.clone() })
         } else {
-            Ok(vec![UnresolvedNode::new(self.meta.name.as_str(), None)])
+            Ok(vec![self.core_node()])
         }
     }
     pub fn nodes_for_flow_constraints(
@@ -123,7 +127,7 @@ impl InputNode {
         };
 
         let name = match attr {
-            InputNodeComponent::Outflow => UnresolvedNode::new(self.meta.name.as_str(), None),
+            InputNodeComponent::Outflow => self.core_node(),
         };
 
         Ok(vec![name])
@@ -133,7 +137,7 @@ impl InputNode {
         network: &mut pywr_core::network::NetworkBuilder,
         args: &LoadArgs,
     ) -> Result<(), SchemaError> {
-        let mut builder = pywr_core::node::NodeBuilder::input(self.meta.name.as_str());
+        let mut builder = pywr_core::node::NodeBuilder::input(self.core_node());
 
         if let Some(cost) = &self.cost {
             let value = cost.load(network, args, Some(&self.meta.name))?;
@@ -162,7 +166,7 @@ impl InputNode {
             None => Self::DEFAULT_ATTRIBUTE,
         };
 
-        let name = UnresolvedNode::new(self.meta.name.as_str(), None);
+        let name = self.core_node();
 
         let metric = match attr {
             InputNodeAttribute::Outflow => UnresolvedMetricF64::NodeOutFlow(name),
@@ -351,12 +355,16 @@ impl LinkNode {
 
 #[cfg(feature = "core")]
 impl LinkNode {
+    /// The pywr-core link node this node adds; any soft constraints add more.
+    fn core_node(&self) -> UnresolvedNode {
+        UnresolvedNode::new(&self.meta.name, "link")
+    }
     fn soft_min_node_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("soft_min"))
+        UnresolvedNode::new(&self.meta.name, "soft_min")
     }
 
     fn soft_max_node_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("soft_max"))
+        UnresolvedNode::new(&self.meta.name, "soft_max")
     }
 
     pub fn input_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {
@@ -364,7 +372,7 @@ impl LinkNode {
             return Err(SchemaError::InputNodeSlotNotSupported { slot: slot.clone() });
         }
 
-        let mut connectors = vec![UnresolvedNode::new(self.meta.name.as_str(), None)];
+        let mut connectors = vec![self.core_node()];
         if self.soft_min.is_some() {
             connectors.push(self.soft_min_node_sub_name());
         }
@@ -379,7 +387,7 @@ impl LinkNode {
             return Err(SchemaError::OutputNodeSlotNotSupported { slot: slot.clone() });
         }
 
-        let mut connectors = vec![UnresolvedNode::new(self.meta.name.as_str(), None)];
+        let mut connectors = vec![self.core_node()];
         if self.soft_min.is_some() {
             connectors.push(self.soft_min_node_sub_name());
         }
@@ -394,7 +402,7 @@ impl LinkNode {
     fn cost_node_name(&self) -> UnresolvedNode {
         match (&self.soft_min, &self.soft_max) {
             (None, Some(_)) => self.soft_max_node_sub_name(),
-            _ => UnresolvedNode::new(&self.meta.name, None),
+            _ => self.core_node(),
         }
     }
 
@@ -403,12 +411,12 @@ impl LinkNode {
     }
 
     fn aggregated_node_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("aggregate_node"))
+        UnresolvedNode::new(&self.meta.name, "aggregate_node")
     }
 
     /// The aggregated node name of `[name]` and `[name].soft_min` when both soft constraints are provided.
     fn aggregated_node_l_l_min_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("aggregate_node_l_l_min"))
+        UnresolvedNode::new(&self.meta.name, "aggregate_node_l_l_min")
     }
 
     pub fn nodes_for_flow_constraints(
@@ -424,7 +432,7 @@ impl LinkNode {
         let nodes = match component {
             // The same nodes are returned for inflow and outflow
             LinkNodeComponent::Inflow | LinkNodeComponent::Outflow => {
-                let name = UnresolvedNode::new(self.meta.name.as_str(), None);
+                let name = self.core_node();
 
                 let mut nodes = vec![name];
 
@@ -447,9 +455,7 @@ impl LinkNode {
         network: &mut pywr_core::network::NetworkBuilder,
         args: &LoadArgs,
     ) -> Result<(), SchemaError> {
-        let node_name = self.meta.name.as_str();
-
-        let mut link = pywr_core::node::NodeBuilder::link(self.meta.name.as_str());
+        let mut link = pywr_core::node::NodeBuilder::link(self.core_node());
 
         // add soft constrained nodes and aggregated node
         match (&self.soft_min, &self.soft_max) {
@@ -460,10 +466,7 @@ impl LinkNode {
                 let mut agg_node =
                     pywr_core::aggregated_node::AggregatedNodeBuilder::new(self.aggregated_node_sub_name());
 
-                agg_node.nodes(vec![
-                    UnresolvedNode::new(node_name, None),
-                    self.soft_min_node_sub_name(),
-                ]);
+                agg_node.nodes(vec![self.core_node(), self.soft_min_node_sub_name()]);
 
                 // add L_min constraints
                 if let Some(soft_min_flow) = &soft_min.flow {
@@ -502,10 +505,7 @@ impl LinkNode {
                 let mut agg_node =
                     pywr_core::aggregated_node::AggregatedNodeBuilder::new(self.aggregated_node_sub_name());
 
-                agg_node.nodes(vec![
-                    UnresolvedNode::new(node_name, None),
-                    self.soft_max_node_sub_name(),
-                ]);
+                agg_node.nodes(vec![self.core_node(), self.soft_max_node_sub_name()]);
 
                 // add L_max constraints
                 if let Some(cost) = &self.cost {
@@ -547,7 +547,7 @@ impl LinkNode {
                     pywr_core::aggregated_node::AggregatedNodeBuilder::new(self.aggregated_node_sub_name());
 
                 agg_node.nodes(vec![
-                    UnresolvedNode::new(node_name, None),
+                    self.core_node(),
                     self.soft_min_node_sub_name(),
                     self.soft_max_node_sub_name(),
                 ]);
@@ -555,10 +555,7 @@ impl LinkNode {
                 let mut agg_node_l_l =
                     pywr_core::aggregated_node::AggregatedNodeBuilder::new(self.aggregated_node_l_l_min_sub_name());
 
-                agg_node_l_l.nodes(vec![
-                    UnresolvedNode::new(node_name, None),
-                    self.soft_min_node_sub_name(),
-                ]);
+                agg_node_l_l.nodes(vec![self.core_node(), self.soft_min_node_sub_name()]);
 
                 // set L_max constraint
                 if let Some(soft_max_cost) = &soft_max.cost {
@@ -632,8 +629,7 @@ impl LinkNode {
             None => Self::DEFAULT_ATTRIBUTE,
         };
 
-        let node_name = self.meta.name.as_str();
-        let link_node = UnresolvedNode::new(node_name, None);
+        let link_node = self.core_node();
 
         // combine the flow through the nodes
         let nodes = match (&self.soft_min, &self.soft_max) {
@@ -824,11 +820,15 @@ impl OutputNode {
 
 #[cfg(feature = "core")]
 impl OutputNode {
+    /// The pywr-core output node this node adds.
+    fn core_node(&self) -> UnresolvedNode {
+        UnresolvedNode::new(&self.meta.name, "output")
+    }
     pub fn input_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {
         if let Some(slot) = slot {
             Err(SchemaError::InputNodeSlotNotSupported { slot: slot.clone() })
         } else {
-            Ok(vec![UnresolvedNode::new(self.meta.name.as_str(), None)])
+            Ok(vec![self.core_node()])
         }
     }
 
@@ -836,7 +836,7 @@ impl OutputNode {
         if let Some(slot) = slot {
             Err(SchemaError::OutputNodeSlotNotSupported { slot: slot.clone() })
         } else {
-            Ok(vec![UnresolvedNode::new(self.meta.name.as_str(), None)])
+            Ok(vec![self.core_node()])
         }
     }
     pub fn nodes_for_flow_constraints(
@@ -850,7 +850,7 @@ impl OutputNode {
         };
 
         let node = match component {
-            OutputNodeComponent::Inflow => UnresolvedNode::new(self.meta.name.as_str(), None),
+            OutputNodeComponent::Inflow => self.core_node(),
         };
 
         Ok(vec![node])
@@ -862,7 +862,7 @@ impl OutputNode {
             None => Self::DEFAULT_ATTRIBUTE,
         };
 
-        let name = UnresolvedNode::new(self.meta.name.as_str(), None);
+        let name = self.core_node();
 
         let metric = match attr {
             OutputNodeAttribute::Inflow => UnresolvedMetricF64::NodeInFlow(name),
@@ -888,7 +888,7 @@ impl OutputNode {
         network: &mut pywr_core::network::NetworkBuilder,
         args: &LoadArgs,
     ) -> Result<(), SchemaError> {
-        let mut output = pywr_core::node::NodeBuilder::output(self.meta.name.as_str());
+        let mut output = pywr_core::node::NodeBuilder::output(self.core_node());
 
         if let Some(cost) = &self.cost {
             let value = cost.load(network, args, Some(&self.meta.name))?;
@@ -1062,11 +1062,15 @@ impl StorageNode {
 
 #[cfg(feature = "core")]
 impl StorageNode {
+    /// The pywr-core storage node this node adds.
+    pub(crate) fn core_node(&self) -> UnresolvedNode {
+        UnresolvedNode::new(&self.meta.name, "storage")
+    }
     pub fn input_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {
         if let Some(slot) = slot {
             Err(SchemaError::InputNodeSlotNotSupported { slot: slot.clone() })
         } else {
-            Ok(vec![UnresolvedNode::new(self.meta.name.as_str(), None)])
+            Ok(vec![self.core_node()])
         }
     }
 
@@ -1074,11 +1078,11 @@ impl StorageNode {
         if let Some(slot) = slot {
             Err(SchemaError::OutputNodeSlotNotSupported { slot: slot.clone() })
         } else {
-            Ok(vec![UnresolvedNode::new(self.meta.name.as_str(), None)])
+            Ok(vec![self.core_node()])
         }
     }
     pub fn nodes_for_storage_constraints(&self) -> Result<Vec<UnresolvedNode>, SchemaError> {
-        let node = UnresolvedNode::new(self.meta.name.as_str(), None);
+        let node = self.core_node();
 
         Ok(vec![node])
     }
@@ -1089,7 +1093,7 @@ impl StorageNode {
         network: &mut pywr_core::network::NetworkBuilder,
         args: &LoadArgs,
     ) -> Result<pywr_core::node::NodeBuilder, SchemaError> {
-        let mut storage = pywr_core::node::NodeBuilder::storage(self.meta.name.as_str());
+        let mut storage = pywr_core::node::NodeBuilder::storage(self.core_node());
 
         storage.initial_volume(self.initial_volume.into());
 
@@ -1127,7 +1131,7 @@ impl StorageNode {
             None => Self::DEFAULT_ATTRIBUTE,
         };
 
-        let name = UnresolvedNode::new(self.meta.name.as_str(), None);
+        let name = self.core_node();
 
         let metric = match attr {
             StorageNodeAttribute::Volume => UnresolvedMetricF64::NodeVolume(name),
@@ -1254,11 +1258,15 @@ impl CatchmentNode {
 
 #[cfg(feature = "core")]
 impl CatchmentNode {
+    /// The pywr-core input node this node adds.
+    fn core_node(&self) -> UnresolvedNode {
+        UnresolvedNode::new(&self.meta.name, "input")
+    }
     pub fn input_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {
         if let Some(slot) = slot {
             Err(SchemaError::InputNodeSlotNotSupported { slot: slot.clone() })
         } else {
-            Ok(vec![UnresolvedNode::new(self.meta.name.as_str(), None)])
+            Ok(vec![self.core_node()])
         }
     }
 
@@ -1266,7 +1274,7 @@ impl CatchmentNode {
         if let Some(slot) = slot {
             Err(SchemaError::OutputNodeSlotNotSupported { slot: slot.clone() })
         } else {
-            Ok(vec![UnresolvedNode::new(self.meta.name.as_str(), None)])
+            Ok(vec![self.core_node()])
         }
     }
     pub fn nodes_for_flow_constraints(
@@ -1280,7 +1288,7 @@ impl CatchmentNode {
         };
 
         let node = match component {
-            CatchmentNodeComponent::Outflow => UnresolvedNode::new(self.meta.name.as_str(), None),
+            CatchmentNodeComponent::Outflow => self.core_node(),
         };
         Ok(vec![node])
     }
@@ -1289,7 +1297,7 @@ impl CatchmentNode {
         network: &mut pywr_core::network::NetworkBuilder,
         args: &LoadArgs,
     ) -> Result<(), SchemaError> {
-        let mut input = pywr_core::node::NodeBuilder::input(self.meta.name.as_str());
+        let mut input = pywr_core::node::NodeBuilder::input(self.core_node());
 
         if let Some(cost) = &self.cost {
             let value = cost.load(network, args, Some(&self.meta.name))?;
@@ -1312,7 +1320,7 @@ impl CatchmentNode {
             None => Self::DEFAULT_ATTRIBUTE,
         };
 
-        let name = UnresolvedNode::new(self.meta.name.as_str(), None);
+        let name = self.core_node();
 
         let metric = match attr {
             CatchmentNodeAttribute::Outflow => UnresolvedMetricF64::NodeOutFlow(name),

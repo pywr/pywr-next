@@ -71,19 +71,19 @@ fn make_model(kind: ParameterKind) -> Model {
         let output = format!("output-{i}");
         let demand = format!("demand-{i}");
 
-        let mut input_node = NodeBuilder::input(input.as_str());
+        let mut input_node = NodeBuilder::input((input.as_str(), "input"));
         input_node.max_flow(100.0.into());
         builder.node(input_node);
-        builder.node(NodeBuilder::link(link.as_str()));
+        builder.node(NodeBuilder::link((link.as_str(), "link")));
 
-        let mut output_node = NodeBuilder::output(output.as_str());
+        let mut output_node = NodeBuilder::output((output.as_str(), "output"));
         output_node
             .max_flow(UnresolvedMetricF64::new_parameter_before(demand.as_str()))
             .cost((-10.0).into());
         builder.node(output_node);
 
-        builder.connect(input.as_str(), link.as_str());
-        builder.connect(link.as_str(), output.as_str());
+        builder.connect((input.as_str(), "input"), (link.as_str(), "link"));
+        builder.connect((link.as_str(), "link"), (output.as_str(), "output"));
 
         match (kind, &py_class) {
             (ParameterKind::Python { work }, Some(class)) => {

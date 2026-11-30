@@ -153,7 +153,7 @@ impl NodeBuilder {
     }
 
     pub fn sub_name(&mut self, sub_name: &str) -> &mut Self {
-        self.name.sub_name = Some(sub_name.to_string());
+        self.name.set_sub_name(sub_name);
         self
     }
 
@@ -547,7 +547,7 @@ impl Node {
     }
 
     /// Get a node's sub_name
-    pub fn sub_name(&self) -> Option<&str> {
+    pub fn sub_name(&self) -> &str {
         match self {
             Self::Input(n) => n.meta.sub_name(),
             Self::Output(n) => n.meta.sub_name(),
@@ -557,7 +557,7 @@ impl Node {
     }
 
     /// Get a node's full name
-    pub fn full_name(&self) -> (&str, Option<&str>) {
+    pub fn full_name(&self) -> (&str, &str) {
         match self {
             Self::Input(n) => n.meta.full_name(),
             Self::Output(n) => n.meta.full_name(),
@@ -805,49 +805,47 @@ impl Node {
     }
 }
 
-/// Metadata for a node without its index.
+/// The name of a node, aggregated node or virtual storage node without its index.
+///
+/// The name is that of the model component that adds the node, and the sub-name tells apart the
+/// nodes it adds. Both are required, so a node's full name (e.g. `reservoir[spill]`) is never
+/// just the name of the component that adds it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct UnresolvedNode {
     name: String,
-    sub_name: Option<String>,
+    sub_name: String,
 }
 
-impl From<&str> for UnresolvedNode {
-    fn from(name: &str) -> Self {
-        Self {
-            name: name.to_string(),
-            sub_name: None,
-        }
+impl From<(&str, &str)> for UnresolvedNode {
+    fn from((name, sub_name): (&str, &str)) -> Self {
+        Self::new(name, sub_name)
     }
 }
 
 impl UnresolvedNode {
-    pub fn new(name: &str, sub_name: Option<&str>) -> Self {
+    pub fn new(name: &str, sub_name: &str) -> Self {
         Self {
             name: name.to_string(),
-            sub_name: sub_name.map(|s| s.to_string()),
+            sub_name: sub_name.to_string(),
         }
     }
 
-    pub fn set_sub_name(&mut self, sub_name: Option<&str>) {
-        self.sub_name = sub_name.map(|s| s.to_string());
+    pub fn set_sub_name(&mut self, sub_name: &str) {
+        self.sub_name = sub_name.to_string();
     }
 
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    pub fn sub_name(&self) -> Option<&str> {
-        self.sub_name.as_deref()
+    pub fn sub_name(&self) -> &str {
+        &self.sub_name
     }
 }
 
 impl Display for UnresolvedNode {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        match &self.sub_name {
-            Some(sub) => write!(f, "{}[{}]", self.name, sub),
-            None => write!(f, "{}", self.name),
-        }
+        write!(f, "{}[{}]", self.name, self.sub_name)
     }
 }
 
@@ -856,7 +854,7 @@ impl Display for UnresolvedNode {
 pub struct NodeMeta<T> {
     index: T,
     name: String,
-    sub_name: Option<String>,
+    sub_name: String,
 }
 
 impl<T> NodeMeta<T> {
@@ -879,10 +877,10 @@ where
     pub fn name(&self) -> &str {
         self.name.as_str()
     }
-    pub fn sub_name(&self) -> Option<&str> {
-        self.sub_name.as_deref()
+    pub fn sub_name(&self) -> &str {
+        self.sub_name.as_str()
     }
-    pub fn full_name(&self) -> (&str, Option<&str>) {
+    pub fn full_name(&self) -> (&str, &str) {
         (self.name(), self.sub_name())
     }
 }

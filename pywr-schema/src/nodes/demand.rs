@@ -79,11 +79,15 @@ impl DemandNode {
 
 #[cfg(feature = "core")]
 impl DemandNode {
+    /// The pywr-core output node this node adds.
+    fn core_node(&self) -> UnresolvedNode {
+        UnresolvedNode::new(&self.meta.name, "output")
+    }
     pub fn input_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {
         if let Some(slot) = slot {
             Err(SchemaError::InputNodeSlotNotSupported { slot: slot.clone() })
         } else {
-            Ok(vec![UnresolvedNode::new(self.meta.name.as_str(), None)])
+            Ok(vec![self.core_node()])
         }
     }
 
@@ -91,7 +95,7 @@ impl DemandNode {
         if let Some(slot) = slot {
             Err(SchemaError::OutputNodeSlotNotSupported { slot: slot.clone() })
         } else {
-            Ok(vec![UnresolvedNode::new(self.meta.name.as_str(), None)])
+            Ok(vec![self.core_node()])
         }
     }
 
@@ -106,7 +110,7 @@ impl DemandNode {
         };
 
         let node = match component {
-            DemandNodeComponent::Inflow => UnresolvedNode::new(self.meta.name.as_str(), None),
+            DemandNodeComponent::Inflow => self.core_node(),
         };
 
         Ok(vec![node])
@@ -123,7 +127,7 @@ impl DemandNode {
             None => Self::DEFAULT_ATTRIBUTE,
         };
 
-        let name = UnresolvedNode::new(self.meta.name.as_str(), None);
+        let name = self.core_node();
 
         let metric = match attr {
             DemandNodeAttribute::Inflow => UnresolvedMetricF64::NodeInFlow(name),
@@ -154,7 +158,7 @@ impl DemandNode {
         network: &mut pywr_core::network::NetworkBuilder,
         args: &LoadArgs,
     ) -> Result<(), SchemaError> {
-        let mut output = pywr_core::node::NodeBuilder::output(self.meta.name.as_str());
+        let mut output = pywr_core::node::NodeBuilder::output(self.core_node());
 
         if let Some(cost) = &self.cost {
             let value = cost.load(network, args, Some(&self.meta.name))?;

@@ -55,8 +55,8 @@ pub struct VirtualStorageNodeBuilder {
 
 impl VirtualStorageNodeBuilder {
     /// `factors` holds one factor for each node, in the same order.
-    pub fn new(
-        name: &str,
+    pub fn new<N: Into<UnresolvedNode>>(
+        name: N,
         nodes: &[UnresolvedNode],
         factors: &[f64],
         initial_volume: UnresolvedStorageInitialVolume,
@@ -64,7 +64,7 @@ impl VirtualStorageNodeBuilder {
         reset_volume: VirtualStorageResetVolume,
         active_period: VirtualStorageActivePeriod,
     ) -> Self {
-        let name = UnresolvedNode::new(name, None);
+        let name = name.into();
         Self {
             name,
             nodes: nodes.to_vec(),
@@ -95,7 +95,7 @@ impl VirtualStorageNodeBuilder {
     }
 
     pub fn sub_name(&mut self, sub_name: &str) -> &mut Self {
-        self.name.set_sub_name(Some(sub_name));
+        self.name.set_sub_name(sub_name);
         self
     }
 
@@ -404,12 +404,12 @@ impl VirtualStorageNode {
     }
 
     /// Get a node's sub_name
-    pub fn sub_name(&self) -> Option<&str> {
+    pub fn sub_name(&self) -> &str {
         self.meta.sub_name()
     }
 
     /// Get a node's full name
-    pub fn full_name(&self) -> (&str, Option<&str>) {
+    pub fn full_name(&self) -> (&str, &str) {
         self.meta.full_name()
     }
 
@@ -573,44 +573,35 @@ mod tests {
     fn test_basic_virtual_storage() {
         let mut network_builder = NetworkBuilder::default();
 
-        let input_node = NodeBuilder::new("input", NodeType::Input);
+        let input_node = NodeBuilder::new(("input", "input"), NodeType::Input);
         network_builder.node(input_node);
 
-        let mut link_node0 = NodeBuilder::new("link", NodeType::Link);
+        let mut link_node0 = NodeBuilder::new(("link", "link"), NodeType::Link);
         link_node0.sub_name("0");
         network_builder.node(link_node0);
 
-        let mut output_node0 = NodeBuilder::new("output", NodeType::Output);
+        let mut output_node0 = NodeBuilder::new(("output", "output"), NodeType::Output);
         output_node0.sub_name("0").max_flow(10.0.into()).cost((-10.0).into());
         network_builder.node(output_node0);
 
-        network_builder.connect("input", UnresolvedNode::new("link", Some("0")));
-        network_builder.connect(
-            UnresolvedNode::new("link", Some("0")),
-            UnresolvedNode::new("output", Some("0")),
-        );
+        network_builder.connect(("input", "input"), UnresolvedNode::new("link", "0"));
+        network_builder.connect(UnresolvedNode::new("link", "0"), UnresolvedNode::new("output", "0"));
 
-        let mut link_node1 = NodeBuilder::new("link", NodeType::Link);
+        let mut link_node1 = NodeBuilder::new(("link", "link"), NodeType::Link);
         link_node1.sub_name("1");
         network_builder.node(link_node1);
 
-        let mut output_node1 = NodeBuilder::new("output", NodeType::Output);
+        let mut output_node1 = NodeBuilder::new(("output", "output"), NodeType::Output);
         output_node1.sub_name("1").max_flow(10.0.into()).cost((-10.0).into());
         network_builder.node(output_node1);
 
-        network_builder.connect("input", UnresolvedNode::new("link", Some("1")));
-        network_builder.connect(
-            UnresolvedNode::new("link", Some("1")),
-            UnresolvedNode::new("output", Some("1")),
-        );
+        network_builder.connect(("input", "input"), UnresolvedNode::new("link", "1"));
+        network_builder.connect(UnresolvedNode::new("link", "1"), UnresolvedNode::new("output", "1"));
 
         // Virtual storage with contributions from link-node0 than link-node1
         let mut vs_builder = VirtualStorageNodeBuilder::new(
-            "virtual-storage",
-            &[
-                UnresolvedNode::new("link", Some("0")),
-                UnresolvedNode::new("link", Some("1")),
-            ],
+            ("virtual-storage", "virtual_storage"),
+            &[UnresolvedNode::new("link", "0"), UnresolvedNode::new("link", "1")],
             &[2.0, 1.0],
             UnresolvedStorageInitialVolume::Absolute(100.0),
             VirtualStorageReset::Never,
@@ -627,7 +618,7 @@ mod tests {
         let expected_vol = |ts: &Timestep, _si: &ScenarioIndex| (70.0 - ts.index as f64 * 30.0).max(0.0);
         let recorder = AssertionFnRecorderBuilder::new(
             "vs-volume",
-            UnresolvedMetricF64::VirtualStorageVolume("virtual-storage".into()),
+            UnresolvedMetricF64::VirtualStorageVolume(("virtual-storage", "virtual_storage").into()),
             expected_vol,
         );
 
@@ -639,7 +630,7 @@ mod tests {
         };
         let recorder = AssertionFnRecorderBuilder::new(
             "link-0-flow",
-            UnresolvedMetricF64::NodeOutFlow(UnresolvedNode::new("link", Some("0"))),
+            UnresolvedMetricF64::NodeOutFlow(UnresolvedNode::new("link", "0")),
             expected,
         );
         network_builder.recorder(Box::new(recorder));
@@ -650,7 +641,7 @@ mod tests {
         };
         let recorder = AssertionFnRecorderBuilder::new(
             "link-1-flow",
-            UnresolvedMetricF64::NodeOutFlow(UnresolvedNode::new("link", Some("1"))),
+            UnresolvedMetricF64::NodeOutFlow(UnresolvedNode::new("link", "1")),
             expected,
         );
         network_builder.recorder(Box::new(recorder));
@@ -667,13 +658,13 @@ mod tests {
         for factors in [&[1.0][..], &[1.0, 1.0, 1.0]] {
             let mut network_builder = NetworkBuilder::default();
             network_builder
-                .node(NodeBuilder::input("input"))
-                .node(NodeBuilder::output("output"));
-            network_builder.connect("input", "output");
+                .node(NodeBuilder::input(("input", "input")))
+                .node(NodeBuilder::output(("output", "output")));
+            network_builder.connect(("input", "input"), ("output", "output"));
 
             let vs_builder = VirtualStorageNodeBuilder::new(
-                "vs",
-                &["input".into(), "output".into()],
+                ("vs", "virtual_storage"),
+                &[("input", "input").into(), ("output", "output").into()],
                 factors,
                 UnresolvedStorageInitialVolume::Absolute(0.0),
                 VirtualStorageReset::Never,
@@ -690,7 +681,7 @@ mod tests {
                 && let VirtualStorageNodeBuilderError::IncorrectNumberOfFactors { num_factors, num_nodes } =
                     source.as_ref()
             {
-                assert_eq!(name.to_string(), "vs");
+                assert_eq!(name.to_string(), "vs[virtual_storage]");
                 assert_eq!(*num_factors, factors.len());
                 assert_eq!(*num_nodes, 2);
             } else {
@@ -706,15 +697,15 @@ mod tests {
         let network_builder = model_builder.network_builder();
 
         // Make the input use any VS costs
-        let name = "input".into();
+        let name = ("input", "input").into();
         let node = network_builder.node_builder(&name).unwrap();
         node.cost_agg_func(CostAggFunc::Max).unwrap();
 
-        let nodes = vec!["input".into()];
+        let nodes = vec![("input", "input").into()];
         // Virtual storage node cost is high enough to prevent any flow
 
         let mut vs_builder = VirtualStorageNodeBuilder::new(
-            "vs",
+            ("vs", "virtual_storage"),
             &nodes,
             &[1.0],
             UnresolvedStorageInitialVolume::Proportional(1.0),
@@ -730,7 +721,7 @@ mod tests {
 
         let recorder = AssertionF64RecorderBuilder::new(
             "output-flow",
-            UnresolvedMetricF64::NodeInFlow("output".into()),
+            UnresolvedMetricF64::NodeInFlow(("output", "output").into()),
             expected,
         );
         network_builder.recorder(Box::new(recorder));
@@ -748,13 +739,13 @@ mod tests {
         let network_builder = model_builder.network_builder();
 
         // The input sums its local cost and those of its virtual storage nodes.
-        let name = "input".into();
+        let name = ("input", "input").into();
         let node = network_builder.node_builder(&name).unwrap();
         node.cost(3.0.into()).cost_agg_func(CostAggFunc::Sum).unwrap();
 
         let mut vs_builder = VirtualStorageNodeBuilder::new(
-            "vs",
-            &["input".into()],
+            ("vs", "virtual_storage"),
+            &[("input", "input").into()],
             &[1.0],
             UnresolvedStorageInitialVolume::Proportional(1.0),
             VirtualStorageReset::Never,
@@ -767,7 +758,7 @@ mod tests {
         for (node, cost) in [("input", 5.0), ("link", 0.0), ("output", -10.0)] {
             let recorder = AssertionF64RecorderBuilder::new(
                 &format!("{node}-cost"),
-                UnresolvedMetricF64::NodeCost(node.into()),
+                UnresolvedMetricF64::NodeCost((node, node).into()),
                 Array::from_elem((366, 1), cost),
             );
             network_builder.recorder(Box::new(recorder));
@@ -783,14 +774,16 @@ mod tests {
     /// evaluated, so building the network fails rather than overflowing the stack.
     fn test_virtual_storage_cost_from_its_own_node_cost() {
         let mut network_builder = NetworkBuilder::default();
-        let mut input = NodeBuilder::input("input");
+        let mut input = NodeBuilder::input(("input", "input"));
         input.cost(3.0.into()).cost_agg_func(CostAggFunc::Sum).unwrap();
-        network_builder.node(input).node(NodeBuilder::output("output"));
-        network_builder.connect("input", "output");
+        network_builder
+            .node(input)
+            .node(NodeBuilder::output(("output", "output")));
+        network_builder.connect(("input", "input"), ("output", "output"));
 
         let mut vs_builder = VirtualStorageNodeBuilder::new(
-            "vs",
-            &["input".into()],
+            ("vs", "virtual_storage"),
+            &[("input", "input").into()],
             &[1.0],
             UnresolvedStorageInitialVolume::Proportional(1.0),
             VirtualStorageReset::Never,
@@ -798,7 +791,7 @@ mod tests {
             VirtualStorageActivePeriod::Always,
         );
         vs_builder
-            .cost(UnresolvedMetricF64::NodeCost("input".into()))
+            .cost(UnresolvedMetricF64::NodeCost(("input", "input").into()))
             .max_volume(f64::MAX.into());
         network_builder.virtual_storage_node(vs_builder);
 
@@ -811,9 +804,9 @@ mod tests {
         };
         assert!(
             cycle
-                == "the Cost of node `input` is calculated from the Cost of virtual storage node `vs`, which is calculated from the Cost of node `input`"
+                == "the Cost of node `input[input]` is calculated from the Cost of virtual storage node `vs[virtual_storage]`, which is calculated from the Cost of node `input[input]`"
                 || cycle
-                    == "the Cost of virtual storage node `vs` is calculated from the Cost of node `input`, which is calculated from the Cost of virtual storage node `vs`",
+                    == "the Cost of virtual storage node `vs[virtual_storage]` is calculated from the Cost of node `input[input]`, which is calculated from the Cost of virtual storage node `vs[virtual_storage]`",
             "{cycle}"
         );
     }
@@ -831,13 +824,13 @@ mod tests {
         let network_builder = model_builder.network_builder();
 
         // Make the input use any VS costs
-        let name = "input".into();
+        let name = ("input", "input").into();
         let node = network_builder.node_builder(&name).unwrap();
         node.cost_agg_func(CostAggFunc::Max).unwrap();
 
         let mut vs_builder = VirtualStorageNodeBuilder::new(
-            "vs",
-            &["input".into()],
+            ("vs", "virtual_storage"),
+            &[("input", "input").into()],
             &[1.0],
             UnresolvedStorageInitialVolume::Proportional(1.0),
             VirtualStorageReset::NumberOfMonths { months: 1 },
@@ -853,7 +846,7 @@ mod tests {
         // Virtual storage node cost increases with decreasing volume
         let mut cost_param = ControlCurveInterpolatedParameterBuilder::before(
             "cost".into(),
-            UnresolvedMetricF64::VirtualStorageProportionalVolume("vs".into()),
+            UnresolvedMetricF64::VirtualStorageProportionalVolume(("vs", "virtual_storage").into()),
         );
 
         cost_param.value(0.0.into()).value(20.0.into());
@@ -879,7 +872,7 @@ mod tests {
 
         let recorder = AssertionFnRecorderBuilder::new(
             "output-flow",
-            UnresolvedMetricF64::NodeInFlow("output".into()),
+            UnresolvedMetricF64::NodeInFlow(("output", "output").into()),
             expected,
         );
         network_builder.recorder(Box::new(recorder));
@@ -899,7 +892,7 @@ mod tests {
         active_period: VirtualStorageActivePeriod,
     ) -> VirtualStorageNodeBuilder {
         let mut vs_builder = VirtualStorageNodeBuilder::new(
-            name,
+            (name, "virtual_storage"),
             nodes,
             factors,
             UnresolvedStorageInitialVolume::Proportional(1.0),
@@ -918,7 +911,7 @@ mod tests {
     ) {
         let recorder = AssertionFnRecorderBuilder::new(
             "output-flow",
-            UnresolvedMetricF64::NodeInFlow("output".into()),
+            UnresolvedMetricF64::NodeInFlow(("output", "output").into()),
             move |ts: &Timestep, _si: &ScenarioIndex| expected(ts),
         );
         model_builder.network_builder().recorder(Box::new(recorder));
@@ -938,13 +931,13 @@ mod tests {
         let mut model_builder = simple_model(1, None);
         let network_builder = model_builder.network_builder();
         network_builder
-            .node_builder(&"input".into())
+            .node_builder(&("input", "input").into())
             .unwrap()
             .cost_agg_func(CostAggFunc::Sum)
             .unwrap();
         network_builder.virtual_storage_node(cost_vs_builder(
             "vs",
-            &["input".into()],
+            &[("input", "input").into()],
             &[2.0],
             6.0,
             VirtualStorageActivePeriod::Always,
@@ -961,14 +954,14 @@ mod tests {
         let mut model_builder = simple_model(1, None);
         let network_builder = model_builder.network_builder();
         network_builder
-            .node_builder(&"input".into())
+            .node_builder(&("input", "input").into())
             .unwrap()
             .cost_agg_func(CostAggFunc::Min)
             .unwrap();
         for (name, factor, cost) in [("vs1", 0.0, 50.0), ("vs2", 1.0, 20.0)] {
             network_builder.virtual_storage_node(cost_vs_builder(
                 name,
-                &["input".into()],
+                &[("input", "input").into()],
                 &[factor],
                 cost,
                 VirtualStorageActivePeriod::Always,
@@ -985,14 +978,14 @@ mod tests {
         let mut model_builder = simple_model(1, None);
         let network_builder = model_builder.network_builder();
         network_builder
-            .node_builder(&"input".into())
+            .node_builder(&("input", "input").into())
             .unwrap()
             .cost_agg_func(CostAggFunc::Sum)
             .unwrap();
         for (name, cost) in [("vs1", 4.0), ("vs2", 7.0)] {
             network_builder.virtual_storage_node(cost_vs_builder(
                 name,
-                &["input".into()],
+                &[("input", "input").into()],
                 &[1.0],
                 cost,
                 VirtualStorageActivePeriod::Always,
@@ -1009,13 +1002,13 @@ mod tests {
         let mut model_builder = simple_model(1, None);
         let network_builder = model_builder.network_builder();
         network_builder
-            .node_builder(&"input".into())
+            .node_builder(&("input", "input").into())
             .unwrap()
             .cost_agg_func(CostAggFunc::Min)
             .unwrap();
         network_builder.virtual_storage_node(cost_vs_builder(
             "vs",
-            &["input".into()],
+            &[("input", "input").into()],
             &[1.0],
             20.0,
             VirtualStorageActivePeriod::Always,
@@ -1031,13 +1024,13 @@ mod tests {
         let mut model_builder = simple_model(1, None);
         let network_builder = model_builder.network_builder();
         network_builder
-            .node_builder(&"input".into())
+            .node_builder(&("input", "input").into())
             .unwrap()
             .cost_agg_func(CostAggFunc::Max)
             .unwrap();
         network_builder.virtual_storage_node(cost_vs_builder(
             "vs",
-            &["input".into()],
+            &[("input", "input").into()],
             &[1.0],
             20.0,
             VirtualStorageActivePeriod::Period {
@@ -1054,7 +1047,7 @@ mod tests {
     #[test]
     /// A node has one cost aggregation, so setting a different one is an error.
     fn test_conflicting_cost_agg_func() {
-        let mut node = NodeBuilder::input("input");
+        let mut node = NodeBuilder::input(("input", "input"));
         node.cost_agg_func(CostAggFunc::Sum).unwrap();
         // Setting the same function again is allowed.
         node.cost_agg_func(CostAggFunc::Sum).unwrap();
@@ -1078,8 +1071,8 @@ mod tests {
         // Virtual storage with contributions from input
         // Max volume is 2.5 and is assumed to start full
         let mut vs_builder = VirtualStorageNodeBuilder::new(
-            "virtual-storage",
-            &["input".into()],
+            ("virtual-storage", "virtual_storage"),
+            &[("input", "input").into()],
             &[1.0],
             UnresolvedStorageInitialVolume::Absolute(2.5),
             VirtualStorageReset::Never,
@@ -1107,7 +1100,7 @@ mod tests {
 
         let recorder = AssertionFnRecorderBuilder::new(
             "output-flow",
-            UnresolvedMetricF64::NodeInFlow("output".into()),
+            UnresolvedMetricF64::NodeInFlow(("output", "output").into()),
             expected,
         );
         network_builder.recorder(Box::new(recorder));

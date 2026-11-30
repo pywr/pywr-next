@@ -108,7 +108,7 @@ fn virtual_storage_cost_aggregation_same_core_node() {
                 assert_eq!(
                     source.to_string(),
                     "The cost aggregation `Max` cannot be given to the node `link1[Outflow]`, because the virtual \
-                     storage `sum-licence` already gives it `Sum`. Both reach the pywr-core node `link1`, which can \
+                     storage `sum-licence` already gives it `Sum`. Both reach the pywr-core node `link1[link]`, which can \
                      only have one."
                 );
             }
