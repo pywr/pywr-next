@@ -437,6 +437,17 @@ pub enum VirtualNodeProblem {
     },
 }
 
+/// A problem with an output's own fields, found by
+/// [`Output::validate`](crate::outputs::Output::validate).
+#[derive(Error, Debug, Clone, PartialEq, Eq)]
+pub enum OutputProblem {
+    /// A scenario group named by more than one step of a `ByGroup` scenario aggregation.
+    #[error(
+        "Its `ByGroup` scenario aggregation names the scenario group `{group}` {count} times, but each group can only be aggregated once."
+    )]
+    DuplicateScenarioGroup { group: String, count: usize },
+}
+
 /// A problem with a metric set's own fields, found by
 /// [`MetricSet::validate`](crate::metric_sets::MetricSet::validate).
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
@@ -796,6 +807,10 @@ pub enum NetworkProblem {
         metric_set: String,
         problem: MetricSetProblem,
     },
+    /// An output whose own fields are invalid, found by
+    /// [`Output::validate`](crate::outputs::Output::validate).
+    #[error("The output `{output}` is invalid. {problem}")]
+    InvalidOutput { output: String, problem: OutputProblem },
 }
 
 /// Why pywr cannot load a table of `value_type` with `lookup`, for the end of a message.

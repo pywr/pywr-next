@@ -9,6 +9,7 @@ import pytest
 from polars.testing import assert_frame_equal
 from pywr import (
     AggregationError,
+    GroupedValues,
     ModelResult,
     ModelSchema,
     ModelTimings,
@@ -250,3 +251,33 @@ def test_timeseries_backends(
         for (node, attr), df in expected_data.items():
             simulated = np.squeeze(fh[f"{node}/{attr}"])
             np.testing.assert_allclose(simulated, df)
+
+
+def test_memory_scenario_groups(model_dir: Path):
+    """Test memory outputs that aggregate by scenario group.
+
+    The demand is 10 or 20 for the "dry" and "wet" climate scenarios, plus 1, 2 or 3 for the
+    replicate scenarios, and is always met.
+    """
+    schema = ModelSchema.from_path(model_dir / "memory-scenario-groups" / "model.json")
+    result = schema.build().run("clp").network_result
+
+    # The mean over the replicates, for each climate scenario.
+    by_climate = result.aggregated_values("by-climate")
+    assert isinstance(by_climate, GroupedValues)
+    assert by_climate.groups == ["climate"]
+    assert by_climate.labels == [("dry",), ("wet",)]
+    assert by_climate.indices == [(0,), (1,)]
+    assert by_climate.values == pytest.approx([12.0, 22.0])
+    assert by_climate.to_dict() == pytest.approx({("dry",): 12.0, ("wet",): 22.0})
+    assert len(by_climate) == 2
+
+    # There is no single value while a group is left unaggregated.
+    with pytest.raises(AggregationError):
+        result.aggregated_value("by-climate")
+
+    # The worst case of those means is a single value.
+    worst = result.aggregated_values("worst-climate")
+    assert worst.groups == []
+    assert worst.values == pytest.approx([22.0])
+    assert result.aggregated_value("worst-climate") == pytest.approx(22.0)

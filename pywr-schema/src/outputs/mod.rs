@@ -9,9 +9,12 @@ pub use self::csv::{CsvFormat, CsvMetricSet, CsvMetricSetType, CsvOutput};
 #[cfg(feature = "core")]
 use crate::error::SchemaError;
 use crate::meta::NamedMeta;
+use crate::validation::OutputProblem;
 pub use arrow_stream::ArrowStreamOutput;
 pub use hdf::Hdf5Output;
-pub use memory::{MemoryAggregation, MemoryAggregationOrder, MemoryOutput};
+pub use memory::{
+    MemoryAggregation, MemoryAggregationOrder, MemoryOutput, MemoryScenarioAggregation, ScenarioGroupAggregation,
+};
 pub use parquet::{ParquetCompression, ParquetOutput};
 pub use placeholder::PlaceholderOutput;
 #[cfg(feature = "core")]
@@ -77,6 +80,16 @@ impl Output {
     }
     pub fn is_placeholder(&self) -> bool {
         matches!(self, Self::Placeholder(_))
+    }
+
+    /// Validate the output's own fields, returning every problem found. See [`OutputProblem`].
+    ///
+    /// Only a memory output's aggregation is checked; see [`MemoryOutput::validate`].
+    pub fn validate(&self) -> Result<(), Vec<OutputProblem>> {
+        match self {
+            Self::Memory(o) => o.validate(),
+            Self::ArrowStream(_) | Self::CSV(_) | Self::HDF5(_) | Self::Parquet(_) | Self::Placeholder(_) => Ok(()),
+        }
     }
 
     /// The file the output writes, relative to the output directory unless absolute; `None` for

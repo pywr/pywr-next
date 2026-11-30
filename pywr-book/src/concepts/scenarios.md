@@ -87,3 +87,33 @@ This will result in 3 simulations.
 {{#include ../../../pywr-schema/src/doc_examples/scenario_domain5.json}}
 ```
 [//]: # (@formatter:on)
+
+## Aggregating results by scenario group
+
+A `Memory` output aggregates its metrics to a value: first over the metrics and time, and then over the scenarios.
+The `type` of its `scenario` aggregation chooses how the scenarios are aggregated:
+
+- `All` aggregates the values of every scenario with one function (`func`), giving a single value.
+- `ByGroup` aggregates over the named scenario groups one at a time, in the order of its `steps`.
+
+Aggregating by group is useful when the groups mean different things. For example, a robust objective might take the
+mean deficit over stochastic "replicate" scenarios, and then the worst case over "climate" scenarios:
+
+[//]: # (@formatter:off)
+
+```json
+{{#include ../../../pywr-schema/src/outputs/doc_examples/memory_scenario_groups.json}}
+```
+[//]: # (@formatter:on)
+
+Each step aggregates over its group, leaving one value for each combination of the groups not yet aggregated. A group
+that no step names is not aggregated, so the output has one value for each of its scenarios. In the example, leaving
+out the "climate" step would give one value for each climate scenario.
+
+The order of the steps matters for functions that do not commute, such as `Max` and `Min` used together. Steps of
+`Sum`, `Min` or `Max` for every group give the same value as `All` with that function. Steps of `Mean` give the
+same value only when every combination of the groups is run; with specific `combinations`, the mean of the means
+generally differs from the mean of every scenario.
+
+In Python, `NetworkResult.aggregated_values` returns the values with their scenario labels. `aggregated_value` returns
+a single value, and is an error if any group is left unaggregated.
