@@ -122,6 +122,13 @@
               "MinVolume",
               "Inflow"
             ]
+          },
+          {
+            "node": "link1",
+            "attributes": [
+              "Cost",
+              "MaxFlow"
+            ]
           }
         ]
       },

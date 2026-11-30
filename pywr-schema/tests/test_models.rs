@@ -312,8 +312,8 @@ fn convert_model(v1_path: &Path, v2_path: &Path) {
     assert_eq!(v2_converted, v2_expected);
 }
 
-/// Every core node a node builds carries the node's name, with a sub-name for all but its main
-/// core node. A metric set's `core_nodes` finds a node's core nodes by this name.
+/// Every core node a node builds carries the node's name, with a sub-name. A metric set's
+/// `core_nodes` finds a node's core nodes by this name.
 ///
 /// This builds each test model that loads without Python, and checks the node types it covers
 /// so that a type missing from the test models is noticed.

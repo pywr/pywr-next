@@ -87,9 +87,9 @@ impl From<CoreNodeAttribute> for pywr_core::node::CoreNodeAttribute {
 ///
 /// This shows the parts of a node that its own attributes combine or leave out, such as the
 /// spill of a reservoir or the steps of a piecewise link. Each core node gives a value named by
-/// the node's name and, for all but its main core node, a sub-name in brackets (e.g.
-/// `reservoir1[spill]`). These sub-names come from how a node is built, so they may change
-/// between versions.
+/// the node's name and its sub-name in brackets: the core node type for its main core node
+/// (e.g. `reservoir1[storage]`) and the part's name for the others (e.g. `reservoir1[spill]`).
+/// These sub-names come from how a node is built, so they may change between versions.
 #[derive(Deserialize, Serialize, Debug, Clone, JsonSchema, PywrVisitPaths)]
 #[serde(deny_unknown_fields)]
 pub struct CoreNodesReference {
@@ -310,16 +310,34 @@ impl MetricSet {
             .filter(|m| !named_metrics.contains(m))
             .collect();
 
-        // Every node's core nodes from the filter, after any named explicitly.
-        let mut core_nodes: Vec<(&str, Vec<pywr_core::node::CoreNodeAttribute>)> = self
-            .core_nodes
-            .iter()
-            .flatten()
-            .map(|r| (r.node.as_str(), r.attributes.iter().map(|&a| a.into()).collect()))
-            .collect();
+        // Every node's core nodes from the filter, after any named explicitly. A node named more
+        // than once, or an attribute given more than once, is output once.
+        let mut core_nodes: Vec<(&str, Vec<pywr_core::node::CoreNodeAttribute>)> = Vec::new();
+        for r in self.core_nodes.iter().flatten() {
+            let index = match core_nodes.iter().position(|(name, _)| *name == r.node) {
+                Some(index) => index,
+                None => {
+                    core_nodes.push((r.node.as_str(), Vec::new()));
+                    core_nodes.len() - 1
+                }
+            };
+            let attributes = &mut core_nodes[index].1;
+            for &attribute in &r.attributes {
+                let attribute = attribute.into();
+                if !attributes.contains(&attribute) {
+                    attributes.push(attribute);
+                }
+            }
+        }
 
         if !self.filters.all_core_nodes.is_empty() {
-            let attributes: Vec<_> = self.filters.all_core_nodes.iter().map(|&a| a.into()).collect();
+            let mut attributes: Vec<pywr_core::node::CoreNodeAttribute> = Vec::new();
+            for &attribute in &self.filters.all_core_nodes {
+                let attribute = attribute.into();
+                if !attributes.contains(&attribute) {
+                    attributes.push(attribute);
+                }
+            }
             for node in args.schema.nodes.iter().filter(|node| !node.is_placeholder()) {
                 if !core_nodes.iter().any(|(name, _)| *name == node.name()) {
                     core_nodes.push((node.name(), attributes.clone()));

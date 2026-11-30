@@ -396,18 +396,18 @@ mod tests {
 
         let build = |metric_set| {
             let mut builder = NetworkBuilder::default();
-            let mut storage = NodeBuilder::storage("res");
+            let mut storage = NodeBuilder::storage(("res", "storage"));
             storage
                 .initial_volume(UnresolvedStorageInitialVolume::Absolute(0.0))
                 .max_volume(10.0.into());
             builder.node(storage);
-            let mut spill = NodeBuilder::link("res");
+            let mut spill = NodeBuilder::link(("res", "link"));
             spill.sub_name("spill");
             builder.node(spill);
-            builder.node(NodeBuilder::output("other"));
-            let spill_name = UnresolvedNode::new("res", Some("spill"));
-            builder.connect("res", spill_name.clone());
-            builder.connect(spill_name, "other");
+            builder.node(NodeBuilder::output(("other", "output")));
+            let spill_name = UnresolvedNode::new("res", "spill");
+            builder.connect(("res", "storage"), spill_name.clone());
+            builder.connect(spill_name, ("other", "output"));
             builder.metric_set(metric_set);
             builder.build(&default_domain(), &HashMap::new())
         };
@@ -431,8 +431,8 @@ mod tests {
         assert_eq!(
             metrics,
             vec![
-                ("res", "Volume", "CoreNode", Some("Storage")),
-                ("res", "Cost", "CoreNode", Some("Storage")),
+                ("res[storage]", "Volume", "CoreNode", Some("Storage")),
+                ("res[storage]", "Cost", "CoreNode", Some("Storage")),
                 ("res[spill]", "MaxFlow", "CoreNode", Some("Link")),
                 ("res[spill]", "Cost", "CoreNode", Some("Link")),
             ]
