@@ -552,6 +552,20 @@ impl UnresolvedMetricF64 {
         }
     }
 
+    /// Whether this metric, read in the 'before' phase, has the same value throughout a
+    /// time-step: a constant, the 'before' value of a parameter, or a node attribute. Other
+    /// metrics, such as a node's volume or flow, change when the network is solved.
+    ///
+    /// A node attribute counts because it is calculated before the network is solved: see
+    /// `NetworkBuilder::calculate_attributes_before_solve`.
+    pub fn is_fixed_within_timestep(&self) -> bool {
+        self.before_parameter().is_some()
+            || matches!(
+                self,
+                Self::Constant(_) | Self::NodeMinFlow(_) | Self::NodeMaxFlow(_) | Self::NodeMaxVolume(_)
+            )
+    }
+
     /// What this metric is calculated from when it is read in the 'before' phase, if that can
     /// change within a time-step: the 'before' value of a parameter, or a node attribute that
     /// can itself be calculated from parameters.

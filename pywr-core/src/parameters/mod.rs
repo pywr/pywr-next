@@ -3,6 +3,7 @@ mod aggregated;
 mod aggregated_index;
 mod array;
 mod asymmetric;
+mod before_metric;
 mod constant;
 mod constant_scenario;
 mod control_curves;
@@ -49,6 +50,7 @@ pub use aggregated_index::{AggregatedIndexParameter, AggregatedIndexParameterBui
 pub use array::{Array1Parameter, Array1ParameterBuilder, Array2Parameter, Array2ParameterBuilder};
 use arrow::datatypes::DataType;
 pub use asymmetric::{AsymmetricSwitchIndexParameter, AsymmetricSwitchIndexParameterBuilder};
+pub use before_metric::{BeforeMetricParameter, BeforeMetricParameterBuilder};
 pub use constant::{ConstantParameter, ConstantParameterBuilder};
 pub use constant_scenario::{ConstantScenarioParameter, ConstantScenarioParameterBuilder};
 pub use control_curves::{

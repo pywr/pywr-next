@@ -4,11 +4,11 @@ use crate::aggregated_storage_node::{
 };
 use crate::clock::Instant;
 use crate::edge::Edge;
-use crate::metric::{CalculationPhase, MetricConsumerPhase, MetricF64ResolutionError};
+use crate::metric::{CalculationPhase, MetricConsumerPhase, MetricF64ResolutionError, UnresolvedMetricF64};
 use crate::models::{ModelDomain, MultiNetworkTransferIndex, RunMetadata};
 use crate::node::{Node, NodeBuilder, NodeBuilderError, NodeError, UnresolvedNode};
 use crate::parameters::{
-    GeneralParameterIndex, GeneralParameterType, ParameterCollection, ParameterCollectionBuilder,
+    BeforeMetricParameterBuilder, GeneralParameterIndex, GeneralParameterType, ParameterCollection, ParameterCollectionBuilder,
     ParameterCollectionBuilderError, ParameterCollectionConstCalculationError, ParameterCollectionError,
     ParameterCollectionGeneralCalculationError, ParameterCollectionIdMismatchError, ParameterCollectionSetupError,
     ParameterCollectionSimpleCalculationError, ParameterIndex, ParameterName, ParameterStates, ParameterTiming,
@@ -1794,6 +1794,10 @@ impl ResolutionMaps {
     }
 }
 
+/// The sub-name of the parameters that [`NetworkBuilder`] adds to calculate a node attribute
+/// before the network is solved.
+const BEFORE_SOLVE_SUB_NAME: &str = "before-solve";
+
 /// An attribute of a node that can be calculated from the 'before' values of parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DependentAttribute {
@@ -2214,12 +2218,38 @@ impl NetworkBuilder {
         flatten_attribute_dependencies(&direct)
     }
 
+    /// Calculate each node attribute that is set directly from a metric that can change within a
+    /// time-step, such as a storage node's volume, from a [`BeforeMetricParameter`] instead.
+    ///
+    /// The solver reads the attribute before the network is solved. Without the parameter,
+    /// anything that reads it afterwards, such as a recorder, would calculate it again from the
+    /// updated state and get a different value from the one the solver used.
+    ///
+    /// [`BeforeMetricParameter`]: crate::parameters::BeforeMetricParameter
+    fn calculate_attributes_before_solve(&mut self) {
+        for node in self.nodes.iter_mut() {
+            let parent = node.name().to_string();
+            for (attribute, metric) in node.attribute_metrics_mut() {
+                if metric.is_fixed_within_timestep() {
+                    continue;
+                }
+                // The sub-name keeps it apart from any parameter the model adds to the node.
+                let name = ParameterName::new_with_subname(attribute, Some(BEFORE_SOLVE_SUB_NAME), Some(&parent));
+                let original = std::mem::replace(metric, UnresolvedMetricF64::new_parameter_before(name.clone()));
+                self.parameters
+                    .f64(Box::new(BeforeMetricParameterBuilder::new(name, original)));
+            }
+        }
+    }
+
     /// Build the network.
     pub fn build(
-        self,
+        mut self,
         domain: &ModelDomain,
         inter_network_transfer_map: &HashMap<String, MultiNetworkTransferIndex>,
     ) -> Result<(Network, ResolutionMaps), NetworkBuildError> {
+        self.calculate_attributes_before_solve();
+
         // Resolution map
         let mut resolution_map = self.build_resolution_map(domain, inter_network_transfer_map)?;
 
@@ -3028,6 +3058,38 @@ mod tests {
         let model = model_builder.build().unwrap();
 
         // Test all solvers
+        run_all_solvers(&model, &[], &[], &[]);
+    }
+
+    /// A node's max flow calculated directly from a storage node's volume is the volume when the
+    /// time-step starts, both for the solver and for a recorder that reads it after the solve.
+    #[test]
+    fn test_max_flow_from_volume_is_the_value_the_solver_used() {
+        let mut network = simple_storage_network();
+
+        let spare = NodeBuilder::input("spare");
+        network.node(spare);
+        let mut relay = NodeBuilder::output("relay");
+        relay
+            .max_flow(UnresolvedMetricF64::NodeVolume("reservoir".into()))
+            .cost((-1.0).into());
+        network.node(relay);
+        network.connect("spare", "relay");
+
+        // The reservoir starts at 100 and supplies 10 each time-step.
+        let expected = Array2::from_shape_fn((15, 10), |(i, _j)| (100.0 - 10.0 * i as f64).max(0.0));
+        let recorder = AssertionF64RecorderBuilder::new(
+            "relay-max-flow",
+            UnresolvedMetricF64::NodeMaxFlow("relay".into()),
+            expected.clone(),
+        );
+        network.recorder(Box::new(recorder));
+        let recorder =
+            AssertionF64RecorderBuilder::new("relay-flow", UnresolvedMetricF64::NodeInFlow("relay".into()), expected);
+        network.recorder(Box::new(recorder));
+
+        let model = ModelBuilder::new(default_domain(), network).build().unwrap();
+
         run_all_solvers(&model, &[], &[], &[]);
     }
 
