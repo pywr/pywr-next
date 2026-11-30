@@ -354,17 +354,19 @@ pub enum NetworkStepError {
     SimpleParameterCalculationError(#[from] ParameterCollectionSimpleCalculationError),
     #[error("Node index not found: {0}")]
     NodeIndexNotFound(NodeIndex),
-    #[error("Error performing `before` method on node `{name}`.")]
+    #[error("Error performing `before` method on node `{name}` and sub-name `{sub_name}`.")]
     NodeBeforeError {
         name: String,
+        sub_name: String,
         #[source]
         source: NodeError,
     },
     #[error("Virtual storage index not found: {0}")]
     VirtualStorageIndexNotFound(VirtualStorageIndex),
-    #[error("Error performing `before` method on virtual storage `{name}`.")]
+    #[error("Error performing `before` method on virtual storage `{name}` and sub-name `{sub_name}`.")]
     VirtualStorageBeforeError {
         name: String,
+        sub_name: String,
         #[source]
         source: VirtualStorageError,
     },
@@ -438,13 +440,6 @@ pub enum NetworkError {
     },
     #[error("Node with name `{name}` and sub-name `{sub_name}` already exists.")]
     NodeAlreadyExists { name: String, sub_name: String },
-    #[error("Error on node `{name}`.")]
-    NodeError {
-        name: String,
-        sub_name: String,
-        #[source]
-        source: Box<NodeError>,
-    },
     #[error("Error in parameter collection.")]
     ParameterCollectionError(#[from] ParameterCollectionError),
     #[error("Metric set `{0}` already exists")]
@@ -1004,6 +999,7 @@ impl Network {
             n.before(timestep, state)
                 .map_err(|source| NetworkStepError::NodeBeforeError {
                     name: n.name().to_string(),
+                    sub_name: n.sub_name().to_string(),
                     source,
                 })?;
         }
@@ -1012,6 +1008,7 @@ impl Network {
             vs.before(timestep, state)
                 .map_err(|source| NetworkStepError::VirtualStorageBeforeError {
                     name: vs.name().to_string(),
+                    sub_name: vs.sub_name().to_string(),
                     source,
                 })?;
         }

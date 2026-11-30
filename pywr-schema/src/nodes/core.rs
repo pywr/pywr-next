@@ -1063,7 +1063,7 @@ impl StorageNode {
 #[cfg(feature = "core")]
 impl StorageNode {
     /// The pywr-core storage node this node adds.
-    fn core_node(&self) -> UnresolvedNode {
+    pub(crate) fn core_node(&self) -> UnresolvedNode {
         UnresolvedNode::new(&self.meta.name, "storage")
     }
     pub fn input_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {

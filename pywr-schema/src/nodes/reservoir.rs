@@ -418,7 +418,7 @@ impl ReservoirNode {
 impl ReservoirNode {
     /// The pywr-core storage node this node adds; its other parts add more.
     fn core_node(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta().name, "storage")
+        self.storage.core_node()
     }
     /// The sub-name of the compensation link node.
     fn compensation_node_sub_name(&self) -> UnresolvedNode {

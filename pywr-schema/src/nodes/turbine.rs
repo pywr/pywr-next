@@ -130,7 +130,8 @@ impl TurbineNode {
 
 #[cfg(feature = "core")]
 impl TurbineNode {
-    fn name(&self) -> UnresolvedNode {
+    /// The pywr-core link node this node adds.
+    fn core_node(&self) -> UnresolvedNode {
         UnresolvedNode::new(&self.meta.name, "link")
     }
 
@@ -138,14 +139,14 @@ impl TurbineNode {
         if let Some(slot) = slot {
             Err(SchemaError::InputNodeSlotNotSupported { slot: slot.clone() })
         } else {
-            Ok(vec![self.name()])
+            Ok(vec![self.core_node()])
         }
     }
     pub fn output_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {
         if let Some(slot) = slot {
             Err(SchemaError::OutputNodeSlotNotSupported { slot: slot.clone() })
         } else {
-            Ok(vec![self.name()])
+            Ok(vec![self.core_node()])
         }
     }
     pub fn nodes_for_flow_constraints(
@@ -158,7 +159,7 @@ impl TurbineNode {
             None => Self::DEFAULT_COMPONENT,
         };
         let name = match component {
-            TurbineNodeComponent::Inflow | TurbineNodeComponent::Outflow => self.name(),
+            TurbineNodeComponent::Inflow | TurbineNodeComponent::Outflow => self.core_node(),
         };
 
         Ok(vec![name])
@@ -168,7 +169,7 @@ impl TurbineNode {
         network: &mut pywr_core::network::NetworkBuilder,
         args: &LoadArgs,
     ) -> Result<(), SchemaError> {
-        let mut link_node = pywr_core::node::NodeBuilder::link(self.name());
+        let mut link_node = pywr_core::node::NodeBuilder::link(self.core_node());
 
         if let Some(cost) = &self.cost {
             let value = cost.load(network, args, Some(&self.meta.name))?;
@@ -188,7 +189,7 @@ impl TurbineNode {
             .map(|t| t.load(network, args, Some(&self.meta.name)))
             .transpose()?;
 
-        let inflow_metric = UnresolvedMetricF64::NodeInFlow(self.name());
+        let inflow_metric = UnresolvedMetricF64::NodeInFlow(self.core_node());
 
         let turbine_data = HydropowerTargetData {
             actual_flow: Some(inflow_metric),
@@ -237,7 +238,7 @@ impl TurbineNode {
             None => Self::DEFAULT_ATTRIBUTE,
         };
 
-        let name = self.name();
+        let name = self.core_node();
 
         let metric = match attr {
             TurbineNodeAttribute::Outflow => UnresolvedMetricF64::NodeOutFlow(name),

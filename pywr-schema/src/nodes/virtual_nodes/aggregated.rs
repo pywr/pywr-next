@@ -167,7 +167,8 @@ impl AggregatedNode {
 
 #[cfg(feature = "core")]
 impl AggregatedNode {
-    fn name(&self) -> UnresolvedNode {
+    /// The pywr-core aggregated node this node adds.
+    fn core_node(&self) -> UnresolvedNode {
         UnresolvedNode::new(&self.meta.name, "aggregated")
     }
 
@@ -177,7 +178,7 @@ impl AggregatedNode {
         args: &LoadArgs,
     ) -> Result<(), SchemaError> {
         // Create the aggregated node builder
-        let mut agg_node = pywr_core::AggregatedNodeBuilder::new(self.name());
+        let mut agg_node = pywr_core::AggregatedNodeBuilder::new(self.core_node());
 
         // Add the nodes
         for node_ref in &self.nodes {
@@ -256,7 +257,7 @@ impl AggregatedNode {
             None => Self::DEFAULT_ATTRIBUTE,
         };
 
-        let name = self.name();
+        let name = self.core_node();
 
         let metric = match attr {
             AggregatedNodeAttribute::Outflow => UnresolvedMetricF64::AggregatedNodeOutFlow(name),
@@ -365,7 +366,8 @@ impl AggregatedStorageNode {
 
 #[cfg(feature = "core")]
 impl AggregatedStorageNode {
-    fn name(&self) -> UnresolvedNode {
+    /// The pywr-core aggregated storage node this node adds.
+    fn core_node(&self) -> UnresolvedNode {
         UnresolvedNode::new(&self.meta.name, "aggregated_storage")
     }
 
@@ -392,7 +394,7 @@ impl AggregatedStorageNode {
             .flatten()
             .collect::<Vec<_>>();
 
-        let mut agg_storage_node = pywr_core::AggregatedStorageNodeBuilder::new(self.name());
+        let mut agg_storage_node = pywr_core::AggregatedStorageNodeBuilder::new(self.core_node());
 
         for node in nodes {
             agg_storage_node.node(node);
@@ -409,7 +411,7 @@ impl AggregatedStorageNode {
             None => Self::DEFAULT_ATTRIBUTE,
         };
 
-        let name = self.name();
+        let name = self.core_node();
 
         let metric = match attr {
             AggregatedStorageNodeAttribute::Volume => UnresolvedMetricF64::AggregatedStorageNodeVolume(name),
