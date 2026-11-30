@@ -83,18 +83,19 @@ class VirtualNodeSource(_MetricSourceBase):
 class CoreNodeSource(_MetricSourceBase):
     """A node of the solver's network, built by the schema node ``node``.
 
-    ``sub_name`` distinguishes it from the other core nodes that node builds. These names
-    are internal to Pywr and may change between versions.
+    ``sub_name`` distinguishes it from the other core nodes that node builds: the core node
+    type for the main one (e.g. ``storage``) and the part's name for the others (e.g.
+    ``spill``). These names are internal to Pywr and may change between versions.
     """
 
     type: ClassVar[str] = "CoreNode"
     node: str
     node_type: str
-    sub_name: str | None = None
+    sub_name: str
 
     @property
     def label(self) -> str:
-        return _with_slot(self.node, self.sub_name)
+        return f"{self.node}[{self.sub_name}]"
 
 
 @dataclass(frozen=True, slots=True)
