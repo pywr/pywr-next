@@ -10,36 +10,33 @@ use crate::solvers::{
 };
 use crate::state::{ConstParameterValues, State};
 use crate::timestep::Timestep;
-use ipm_simd::{MatrixStructure, PathFollowingDirectSimdSolver, Tolerances};
+use ipm_simd::{LANES, MatrixStructure, PathFollowingDirectSolver, Real, Tolerances};
 use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 use rayon::prelude::ParallelSliceMut;
-pub use settings::{SimdIpmSolverSettings, SimdIpmSolverSettingsBuilder};
+pub use settings::{
+    SimdIpmF32SolverSettings, SimdIpmF32SolverSettingsBuilder, SimdIpmSettings, SimdIpmSettingsBuilder,
+    SimdIpmSolverSettings, SimdIpmSolverSettingsBuilder, SimdPrecision,
+};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use wide::f64x4;
 
-/// The number of scenarios solved together.
-const LANES: usize = 4;
-
-/// Up to four scenarios solved together, one in each lane.
-struct Chunk {
+/// Up to [`LANES`] scenarios solved together, one in each lane.
+struct Chunk<R: Real> {
     /// The program of each scenario, from the shared builder.
     built: Vec<BuiltSolver<usize>>,
-    ipm: PathFollowingDirectSimdSolver,
-    row_lower: Vec<f64x4>,
-    row_upper: Vec<f64x4>,
+    ipm: PathFollowingDirectSolver<R>,
+    row_lower: Vec<[R; LANES]>,
+    row_upper: Vec<[R; LANES]>,
     /// The objective in the kernel's form, which is maximised.
-    c: Vec<f64x4>,
-    values: Vec<f64x4>,
+    c: Vec<[R; LANES]>,
+    values: Vec<[R; LANES]>,
 }
 
-impl Chunk {
+impl<R: Real> Chunk<R> {
     /// A vector with `f(built)` in each lane, from the program of that lane's scenario. Lanes
     /// without a scenario repeat the last one.
-    fn lanes(built: &[BuiltSolver<usize>], f: impl Fn(&BuiltSolver<usize>) -> f64) -> f64x4 {
-        f64x4::from(std::array::from_fn::<f64, LANES, _>(|lane| {
-            f(&built[lane.min(built.len() - 1)])
-        }))
+    fn lanes(built: &[BuiltSolver<usize>], f: impl Fn(&BuiltSolver<usize>) -> f64) -> [R; LANES] {
+        std::array::from_fn(|lane| R::from_f64(f(&built[lane.min(built.len() - 1)])))
     }
 
     /// Copy the matrix values of every scenario's program into the kernel.
@@ -84,8 +81,9 @@ impl Chunk {
     }
 }
 
-pub struct SimdIpmF64Solver {
-    chunks: Vec<Chunk>,
+/// The SIMD interior point solver, in the precision `R`.
+pub struct SimdIpmSolver<R: Real> {
+    chunks: Vec<Chunk<R>>,
     selection: Selection,
     tolerances: Tolerances,
     max_iterations: NonZeroUsize,
@@ -94,11 +92,14 @@ pub struct SimdIpmF64Solver {
     num_scenarios: usize,
 }
 
-impl MultiStateSolverConfig for SimdIpmSolverSettings {
-    type Solver = SimdIpmF64Solver;
+pub type SimdIpmF64Solver = SimdIpmSolver<f64>;
+pub type SimdIpmF32Solver = SimdIpmSolver<f32>;
+
+impl<P: SimdPrecision> MultiStateSolverConfig for SimdIpmSettings<P> {
+    type Solver = SimdIpmSolver<P::Real>;
 
     fn name(&self) -> &'static str {
-        "ipm-simd"
+        P::NAME
     }
 
     fn features(&self) -> &'static [SolverFeatures] {
@@ -127,15 +128,16 @@ impl MultiStateSolverConfig for SimdIpmSolverSettings {
         let mut built = built.into_iter().peekable();
         while built.peek().is_some() {
             let chunk_built: Vec<_> = built.by_ref().take(LANES).collect();
-            let ipm = PathFollowingDirectSimdSolver::new(structure.clone());
+            let ipm = PathFollowingDirectSolver::new(structure.clone());
+            let zero = [P::Real::default(); LANES];
 
             let mut chunk = Chunk {
                 built: chunk_built,
                 ipm,
-                row_lower: vec![f64x4::splat(0.0); num_rows],
-                row_upper: vec![f64x4::splat(0.0); num_rows],
-                c: vec![f64x4::splat(0.0); num_cols],
-                values: vec![f64x4::splat(0.0); selection.entries.len()],
+                row_lower: vec![zero; num_rows],
+                row_upper: vec![zero; num_rows],
+                c: vec![zero; num_cols],
+                values: vec![zero; selection.entries.len()],
             };
             chunk.update_matrix_values(&selection);
             chunks.push(chunk);
@@ -153,7 +155,7 @@ impl MultiStateSolverConfig for SimdIpmSolverSettings {
     }
 }
 
-impl SimdIpmF64Solver {
+impl<R: Real> SimdIpmSolver<R> {
     /// The linear programs most recently given to the interior point method.
     ///
     /// There is one program per scenario, holding the row bounds and objective from the last call
@@ -166,7 +168,7 @@ impl SimdIpmF64Solver {
     /// scenario, since a batch holds one matrix.
     pub fn lp_batch(&self, name: &str) -> ipm_simd::LpBatch {
         let first = &self.chunks[0];
-        let values: Vec<f64> = first.values.iter().map(|v| v.as_array()[0]).collect();
+        let values: Vec<f64> = first.values.iter().map(|v| v[0].into()).collect();
 
         // A bound the solver treats as infinite is recorded as no bound.
         let bound = |value: f64| (value.abs() < INFINITE_BOUND).then_some(value);
@@ -181,14 +183,14 @@ impl SimdIpmF64Solver {
                     .values
                     .iter()
                     .zip(&values)
-                    .all(|(v, &first)| v.as_array()[lane] == first);
+                    .all(|(v, &first)| v[lane].into() == first);
                 assert!(
                     same_matrix,
                     "The matrix differs between scenarios, so the programs cannot be one batch."
                 );
-                row_lower.push(chunk.row_lower.iter().map(|v| bound(v.as_array()[lane])).collect());
-                row_upper.push(chunk.row_upper.iter().map(|v| bound(v.as_array()[lane])).collect());
-                c.push(chunk.c.iter().map(|v| v.as_array()[lane]).collect());
+                row_lower.push(chunk.row_lower.iter().map(|v| bound(v[lane].into())).collect());
+                row_upper.push(chunk.row_upper.iter().map(|v| bound(v[lane].into())).collect());
+                c.push(chunk.c.iter().map(|v| v[lane].into()).collect());
             }
         }
 
@@ -207,7 +209,7 @@ impl SimdIpmF64Solver {
     }
 }
 
-impl MultiStateSolver for SimdIpmF64Solver {
+impl<R: Real> MultiStateSolver for SimdIpmSolver<R> {
     fn solve(
         &mut self,
         network: &Network,
@@ -253,8 +255,8 @@ impl MultiStateSolver for SimdIpmF64Solver {
                 for edge in network.edges() {
                     let col = chunk.built[0].col_for_edge(&edge.index());
                     let flows = solution.x[col];
-                    for (state, flow) in chunk_states.iter_mut().zip(flows.as_array()) {
-                        state.get_mut_network_state().add_flow(edge, timestep, *flow)?;
+                    for (state, &flow) in chunk_states.iter_mut().zip(&flows) {
+                        state.get_mut_network_state().add_flow(edge, timestep, flow.into())?;
                     }
                 }
                 for state in chunk_states.iter_mut() {

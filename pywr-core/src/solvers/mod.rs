@@ -44,6 +44,8 @@ mod highs;
 #[cfg(feature = "ipm-ocl")]
 mod ipm_ocl;
 #[cfg(any(feature = "ipm-simd", feature = "ipm-ocl"))]
+mod ipm_precision;
+#[cfg(any(feature = "ipm-simd", feature = "ipm-ocl"))]
 mod ipm_program;
 #[cfg(feature = "ipm-simd")]
 mod ipm_simd;
@@ -57,8 +59,14 @@ pub use self::ipm_ocl::{
     ClIpmF32Settings, ClIpmF32SettingsBuilder, ClIpmF32Solver, ClIpmF64Settings, ClIpmF64SettingsBuilder,
     ClIpmF64Solver, ClIpmSolver, ClIpmSolverSettings, ClIpmSolverSettingsBuilder, Precision as ClIpmPrecision,
 };
+/// The precisions of the interior point solvers' settings.
+#[cfg(any(feature = "ipm-simd", feature = "ipm-ocl"))]
+pub use self::ipm_precision::{F32, F64};
 #[cfg(feature = "ipm-simd")]
-pub use self::ipm_simd::{SimdIpmF64Solver, SimdIpmSolverSettings, SimdIpmSolverSettingsBuilder};
+pub use self::ipm_simd::{
+    SimdIpmF32Solver, SimdIpmF32SolverSettings, SimdIpmF32SolverSettingsBuilder, SimdIpmF64Solver, SimdIpmSettings,
+    SimdIpmSettingsBuilder, SimdIpmSolver, SimdIpmSolverSettings, SimdIpmSolverSettingsBuilder, SimdPrecision,
+};
 use crate::NodeIndex;
 #[cfg(any(feature = "ipm-simd", feature = "ipm-ocl"))]
 pub use built_in::{BuiltInMultiStateSolver, BuiltInMultiStateSolverConfig};

@@ -10,7 +10,9 @@ use crate::solvers::{
 };
 use crate::state::{ConstParameterValues, State};
 use crate::timestep::Timestep;
-use ipm_ocl::{ClReal, MatrixStructure, PredictorCorrectorClSolver, Tolerances, build_program};
+use ipm_ocl::{
+    ClReal, MatrixStructure, PredictorCorrectorClSolver, ProgramOptions, Tolerances, build_program_with_options,
+};
 use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 pub use settings::{
     ClIpmF32Settings, ClIpmF32SettingsBuilder, ClIpmF64Settings, ClIpmF64SettingsBuilder, ClIpmSolverSettings,
@@ -129,7 +131,10 @@ impl<P: Precision> MultiStateSolverConfig for ClIpmSolverSettings<P> {
             .devices(device)
             .build()
             .map_err(ocl_setup_error)?;
-        let program = build_program::<P::Real>(&context, &device).map_err(ocl_setup_error)?;
+        let options = ProgramOptions {
+            exact_divide_sqrt: self.exact_divide_sqrt(),
+        };
+        let program = build_program_with_options::<P::Real>(&context, &device, &options).map_err(ocl_setup_error)?;
 
         let (built, selection) = build_programs(network, values)?;
         let num_rows = selection.num_rows();
@@ -270,5 +275,16 @@ mod tests {
         model
             .run_multi_scenario(&settings)
             .expect("Failed to run in double precision.");
+    }
+
+    /// Single precision runs with division and square roots rounded exactly.
+    #[test]
+    fn exact_divide_sqrt() {
+        let model = simple_model(3, None).build().expect("Failed to build the model.");
+        let settings = ClIpmF32SettingsBuilder::default().exact_divide_sqrt().build();
+        assert!(settings.exact_divide_sqrt());
+        model
+            .run_multi_scenario(&settings)
+            .expect("Failed to run with exact division and square roots.");
     }
 }

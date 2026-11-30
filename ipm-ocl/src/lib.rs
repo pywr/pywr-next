@@ -76,15 +76,43 @@ impl ClReal for f32 {
     }
 }
 
-/// Compile the kernel for the type `T`.
+/// Options for compiling the kernel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProgramOptions {
+    /// Round single precision division and square roots exactly.
+    ///
+    /// OpenCL allows these to be a few units in the last place out, and devices use that for
+    /// speed. In single precision that rounding error is enough to change how a solve goes, so
+    /// with this the results are closer to those of the SIMD solver, which rounds exactly; on one
+    /// device it cost about 3% of the time. Double precision is always rounded exactly.
+    pub exact_divide_sqrt: bool,
+}
+
+/// Compile the kernel for the type `T`, with the default options.
 ///
 /// More options for the compiler can be given in the environment variable `CLIPM_COMPILER_OPTS`.
 pub fn build_program<T: ClReal>(context: &ocl::Context, device: &ocl::Device) -> ocl::Result<ocl::Program> {
+    build_program_with_options::<T>(context, device, &ProgramOptions::default())
+}
+
+/// Compile the kernel for the type `T`.
+///
+/// More options for the compiler can be given in the environment variable `CLIPM_COMPILER_OPTS`.
+pub fn build_program_with_options<T: ClReal>(
+    context: &ocl::Context,
+    device: &ocl::Device,
+    options: &ProgramOptions,
+) -> ocl::Result<ocl::Program> {
     let src = [T::HEADER, include_str!("predictor_corrector.cl")].join("\n");
     let extra = std::env::var("CLIPM_COMPILER_OPTS").unwrap_or_default();
+    let exact = if options.exact_divide_sqrt {
+        "-cl-fp32-correctly-rounded-divide-sqrt"
+    } else {
+        ""
+    };
 
     ocl::Program::builder()
-        .cmplr_opt(format!("{} {extra}", T::COMPILER_OPTIONS))
+        .cmplr_opt(format!("{} {exact} {extra}", T::COMPILER_OPTIONS))
         .devices(device)
         .src(src)
         .build(context)

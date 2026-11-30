@@ -1,11 +1,14 @@
 //! Tests of the interior point kernel on linear programs with known answers.
 //!
-//! The kernel solves `maximise c.x` subject to `l <= Ax <= u` and `x >= 0`. Every test is run
-//! with one program at a time and with four at a time, which must agree.
-use ipm_simd::{Lanes, LpBatch, LpOutcome, LpStatus, PathFollowingDirectSolver, Tolerances};
+//! The kernel solves `maximise c.x` subject to `l <= Ax <= u` and `x >= 0`, one program in each
+//! of its lanes. Every test is run with each program alone and with several together, and at
+//! the baseline SIMD level and the best the CPU has; all must agree.
+use ipm_simd::{
+    LANES, Level, LpBatch, LpOutcome, LpStatus, MatrixStructure, PathFollowingDirectSolver, Real, Tolerances,
+};
 use std::num::NonZeroUsize;
 use std::path::Path;
-use wide::f64x4;
+use std::sync::Arc;
 
 const MAX_ITERATIONS: NonZeroUsize = NonZeroUsize::new(200).unwrap();
 const INF: f64 = f64::INFINITY;
@@ -33,8 +36,13 @@ impl Bounds {
     }
 }
 
+/// A vector with `f(lane)` in each lane.
+fn lanes<R: Real>(f: impl Fn(usize) -> f64) -> [R; LANES] {
+    std::array::from_fn(|lane| R::from_f64(f(lane)))
+}
+
 impl Lp {
-    fn solver<T: Lanes>(&self) -> PathFollowingDirectSolver<T> {
+    fn solver<R: Real>(&self, level: Level) -> PathFollowingDirectSolver<R> {
         let mut row_offsets = vec![0];
         let mut col_indices = Vec::new();
         let mut values = Vec::new();
@@ -50,26 +58,30 @@ impl Lp {
             row_offsets.push(col_indices.len());
         }
 
-        PathFollowingDirectSolver::from_data(self.rows.len(), self.c.len(), row_offsets, col_indices, values)
+        let structure = MatrixStructure::new(self.rows.len(), self.c.len(), &row_offsets, &col_indices);
+        let mut solver = PathFollowingDirectSolver::with_level(level, Arc::new(structure));
+        let values: Vec<[R; LANES]> = values.iter().map(|&v| lanes(|_| v)).collect();
+        solver.set_matrix_values(&values);
+        solver
     }
 
-    /// Solve the program with the bounds `bounds[lane]` in each lane of `T`.
-    fn solve_lanes<T: Lanes>(&self, bounds: &[Bounds]) -> Vec<(Vec<f64>, LpStatus)> {
-        assert_eq!(bounds.len(), T::LANES);
-        let lower: Vec<T> = (0..self.rows.len())
-            .map(|row| T::from_fn(|lane| bounds[lane].lower[row]))
+    /// Solve the program with the bounds `bounds[lane]` in each lane.
+    fn solve_lanes<R: Real>(&self, bounds: &[Bounds], level: Level) -> Vec<(Vec<f64>, LpStatus)> {
+        assert_eq!(bounds.len(), LANES);
+        let lower: Vec<[R; LANES]> = (0..self.rows.len())
+            .map(|row| lanes(|lane| bounds[lane].lower[row]))
             .collect();
-        let upper: Vec<T> = (0..self.rows.len())
-            .map(|row| T::from_fn(|lane| bounds[lane].upper[row]))
+        let upper: Vec<[R; LANES]> = (0..self.rows.len())
+            .map(|row| lanes(|lane| bounds[lane].upper[row]))
             .collect();
-        let c: Vec<T> = self.c.iter().map(|&v| T::splat(v)).collect();
+        let c: Vec<[R; LANES]> = self.c.iter().map(|&v| lanes(|_| v)).collect();
 
-        let mut solver = self.solver::<T>();
+        let mut solver = self.solver::<R>(level);
         let solution = solver.solve(&lower, &upper, &c, &Tolerances::default(), MAX_ITERATIONS);
 
-        (0..T::LANES)
+        (0..LANES)
             .map(|lane| {
-                let x = solution.x.iter().map(|v| v.lane(lane)).collect();
+                let x = solution.x.iter().map(|v| v[lane].into()).collect();
                 (x, solution.status[lane])
             })
             .collect()
@@ -77,24 +89,28 @@ impl Lp {
 
     /// Solve the program for each of four sets of bounds.
     ///
-    /// They are solved one at a time and all together. The two must take the same number of
-    /// iterations and agree on the solution; the result of solving them together is returned.
+    /// They are solved together, each one alone, and together at the baseline SIMD level. All
+    /// must take the same number of iterations and agree on the solution; the result of solving
+    /// them together is returned.
     fn solve4(&self, bounds: [&Bounds; 4]) -> Vec<(Vec<f64>, LpStatus)> {
-        let bounds: Vec<Bounds> = bounds.into_iter().cloned().collect();
-        let together = self.solve_lanes::<f64x4>(&bounds);
+        let together: Vec<Bounds> = (0..LANES).map(|lane| bounds[lane % 4].clone()).collect();
+        let mut solved = self.solve_lanes::<f64>(&together, Level::new());
 
-        for (lane, (x, status)) in together.iter().enumerate() {
-            let (scalar_x, scalar_status) = self.solve_lanes::<f64>(&bounds[lane..=lane]).remove(0);
-            assert_eq!(*status, scalar_status, "lane {lane} differs from the scalar solve");
-            for (a, b) in x.iter().zip(&scalar_x) {
-                // A program that is not solved may end with values that are not finite.
-                if !(a.is_nan() && b.is_nan()) {
-                    assert_close(*a, *b, 1e-9 * b.abs().max(1.0));
-                }
-            }
+        let baseline = self.solve_lanes::<f64>(&together, Level::baseline());
+        for (lane, ((x, status), (base_x, base_status))) in solved.iter().zip(&baseline).enumerate() {
+            assert_eq!(status, base_status, "lane {lane} differs at the baseline level");
+            assert_same(x, base_x, &format!("lane {lane} at the baseline level"));
         }
 
-        together
+        for (lane, bounds) in bounds.iter().enumerate() {
+            let alone = vec![(*bounds).clone(); LANES];
+            let (x, status) = self.solve_lanes::<f64>(&alone, Level::new()).remove(0);
+            assert_eq!(solved[lane].1, status, "lane {lane} differs from solving it alone");
+            assert_same(&solved[lane].0, &x, &format!("lane {lane} solved alone"));
+        }
+
+        solved.truncate(4);
+        solved
     }
 
     /// Solve the program for one set of bounds.
@@ -105,6 +121,15 @@ impl Lp {
 
     fn objective(&self, x: &[f64]) -> f64 {
         self.c.iter().zip(x).map(|(c, x)| c * x).sum()
+    }
+}
+
+/// The lanes of a vector are computed independently, and the same way at every SIMD level, so
+/// the results agree exactly. A program that is not solved may end with values that are not
+/// finite.
+fn assert_same(x: &[f64], expected: &[f64], what: &str) {
+    for (a, b) in x.iter().zip(expected) {
+        assert!(a == b || (a.is_nan() && b.is_nan()), "{what}: {a} differs from {b}");
     }
 }
 
@@ -155,28 +180,31 @@ fn bounds_and_costs_far_from_one() {
 fn matrix_values_differ_between_lanes() {
     // In each lane the first column carries a different loss factor into the sum row.
     let lp = two_column_lp([2.0, 1.0]);
-    let mut solver = lp.solver::<f64x4>();
-    let factors = [1.0, 0.5, 3.0, 0.0];
+    let mut solver = lp.solver::<f64>(Level::new());
+    let factors = [1.0, 0.5, 3.0, 0.0, 1.5, 1.0, 0.25, 5.0];
     // The entries in order: row 0 col 0, row 1 col 1, row 2 col 0, row 2 col 1.
-    let values = [
-        f64x4::splat(1.0),
-        f64x4::splat(1.0),
-        f64x4::from(factors),
-        f64x4::splat(1.0),
-    ];
+    let values = [[1.0; LANES], [1.0; LANES], factors, [1.0; LANES]];
     solver.set_matrix_values(&values);
 
-    let lower = vec![f64x4::splat(-INF); 3];
-    let upper = vec![f64x4::splat(4.0), f64x4::splat(3.0), f64x4::splat(5.0)];
-    let c = vec![f64x4::splat(2.0), f64x4::splat(1.0)];
+    let lower = vec![[-INF; LANES]; 3];
+    let upper = vec![[4.0; LANES], [3.0; LANES], [5.0; LANES]];
+    let c = vec![[2.0; LANES], [1.0; LANES]];
     let solution = solver.solve(&lower, &upper, &c, &Tolerances::default(), MAX_ITERATIONS);
 
-    // `x0 <= 4`, `x1 <= 3` and `factor x0 + x1 <= 5`, maximising `2 x0 + x1`.
-    let expected = [[4.0, 1.0], [4.0, 3.0], [2.0 / 3.0, 3.0], [4.0, 3.0]];
-    for (lane, expected) in expected.iter().enumerate() {
+    // `x0 <= 4`, `x1 <= 3` and `factor x0 + x1 <= 5`, maximising `2 x0 + x1`. Where the sum row
+    // binds, the column worth more per unit of it is filled first: `x0` is worth `2 / factor`.
+    for (lane, &factor) in factors.iter().enumerate() {
+        let expected = if 4.0 * factor + 3.0 <= 5.0 {
+            [4.0, 3.0]
+        } else if factor < 2.0 {
+            let x0 = f64::min(4.0, 5.0 / factor);
+            [x0, 5.0 - factor * x0]
+        } else {
+            [2.0 / factor, 3.0]
+        };
         assert!(solution.status[lane].converged(), "lane {lane} did not converge");
-        assert_close(solution.x[0].lane(lane), expected[0], 1e-6);
-        assert_close(solution.x[1].lane(lane), expected[1], 1e-6);
+        assert_close(solution.x[0][lane], expected[0], 1e-6);
+        assert_close(solution.x[1][lane], expected[1], 1e-6);
     }
 }
 
@@ -527,41 +555,73 @@ fn infeasible_lane_beside_feasible_lanes() {
     }
 }
 
-/// Solve every program of a batch `T::LANES` at a time, and return the objective and status
-/// of each.
-fn solve_batch<T: Lanes>(batch: &LpBatch) -> Vec<(f64, LpStatus)> {
-    let mut solver = PathFollowingDirectSolver::<T>::from_data(
-        batch.num_rows,
-        batch.num_cols,
-        batch.row_offsets.clone(),
-        batch.col_indices.clone(),
-        batch.values.clone(),
-    );
+/// Solve every program of a batch and return the objective and status of each: [`LANES`] at a
+/// time, or each alone with every lane holding it.
+fn solve_batch<R: Real>(batch: &LpBatch, level: Level, alone: bool, tolerances: &Tolerances) -> Vec<(f64, LpStatus)> {
+    let structure = MatrixStructure::new(batch.num_rows, batch.num_cols, &batch.row_offsets, &batch.col_indices);
+    let mut solver = PathFollowingDirectSolver::<R>::with_level(level, Arc::new(structure));
+    let values: Vec<[R; LANES]> = batch.values.iter().map(|&v| lanes(|_| v)).collect();
+    solver.set_matrix_values(&values);
+
     let lower: Vec<_> = (0..batch.num_lps()).map(|lp| batch.lower(lp)).collect();
     let upper: Vec<_> = (0..batch.num_lps()).map(|lp| batch.upper(lp)).collect();
     let mut results = Vec::with_capacity(batch.num_lps());
+    let group = if alone { 1 } else { LANES };
 
-    for lps in (0..batch.num_lps()).collect::<Vec<_>>().chunks(T::LANES) {
-        // A final group with too few programs repeats its last one.
+    for lps in (0..batch.num_lps()).collect::<Vec<_>>().chunks(group) {
+        // A group with too few programs repeats its last one.
         let lane_lp = |lane: usize| lps[lane.min(lps.len() - 1)];
-        let pack = |vectors: &[Vec<f64>], len: usize| -> Vec<T> {
-            (0..len).map(|i| T::from_fn(|lane| vectors[lane_lp(lane)][i])).collect()
+        let pack = |vectors: &[Vec<f64>], len: usize| -> Vec<[R; LANES]> {
+            (0..len).map(|i| lanes(|lane| vectors[lane_lp(lane)][i])).collect()
         };
         let solution = solver.solve(
             &pack(&lower, batch.num_rows),
             &pack(&upper, batch.num_rows),
             &pack(&batch.c, batch.num_cols),
-            &Tolerances::default(),
+            tolerances,
             MAX_ITERATIONS,
         );
 
         for (lane, &lp) in lps.iter().enumerate() {
-            let objective = solution.x.iter().zip(&batch.c[lp]).map(|(x, c)| x.lane(lane) * c).sum();
+            let objective = solution
+                .x
+                .iter()
+                .zip(&batch.c[lp])
+                .map(|(x, c)| x[lane].into() * c)
+                .sum();
             results.push((objective, solution.status[lane]));
         }
     }
 
     results
+}
+
+/// Solve a batch in double precision, and check that the results are the same with each
+/// program alone and at the baseline SIMD level.
+fn solve_batch_checked(batch: &LpBatch) -> Vec<(f64, LpStatus)> {
+    let tolerances = Tolerances::default();
+    let together = solve_batch::<f64>(batch, Level::new(), false, &tolerances);
+    let alone = solve_batch::<f64>(batch, Level::new(), true, &tolerances);
+    let baseline = solve_batch::<f64>(batch, Level::baseline(), false, &tolerances);
+    for (lp, (result, (alone, baseline))) in together.iter().zip(alone.iter().zip(&baseline)).enumerate() {
+        assert_eq!(
+            result.1, alone.1,
+            "{}: program {lp} differs when solved alone",
+            batch.name
+        );
+        assert_eq!(
+            result.1, baseline.1,
+            "{}: program {lp} differs at the baseline level",
+            batch.name
+        );
+        assert_same(&[result.0], &[alone.0], &format!("{}: program {lp} alone", batch.name));
+        assert_same(
+            &[result.0],
+            &[baseline.0],
+            &format!("{}: program {lp} at the baseline", batch.name),
+        );
+    }
+    together
 }
 
 /// A program from a random benchmark model where Mehrotra's corrected steps become very short
@@ -571,12 +631,8 @@ fn short_steps_near_solution() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/short-steps-near-solution.json");
     let batch = LpBatch::read_json(&path).expect("Failed to read the linear program.");
 
-    let simd = solve_batch::<f64x4>(&batch);
-    let scalar = solve_batch::<f64>(&batch);
-
-    assert!(simd[0].1.converged());
-    assert_eq!(simd[0].1, scalar[0].1);
-    assert_close(simd[0].0, scalar[0].0, 1e-6 * scalar[0].0.abs());
+    let results = solve_batch_checked(&batch);
+    assert!(results[0].1.converged(), "{:?}", results[0].1);
 }
 
 /// A program from a random benchmark model where a bound on one flow is active beside the
@@ -587,12 +643,8 @@ fn active_bound_beside_mass_balance() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/active-bound-beside-mass-balance.json");
     let batch = LpBatch::read_json(&path).expect("Failed to read the linear program.");
 
-    let simd = solve_batch::<f64x4>(&batch);
-    let scalar = solve_batch::<f64>(&batch);
-
-    assert!(simd[0].1.converged());
-    assert_eq!(simd[0].1, scalar[0].1);
-    assert_close(simd[0].0, scalar[0].0, 1e-6 * scalar[0].0.abs());
+    let results = solve_batch_checked(&batch);
+    assert!(results[0].1.converged(), "{:?}", results[0].1);
 }
 
 /// A program from a medium-size benchmark model where single-entry equality rows fix three flows
@@ -603,12 +655,8 @@ fn equality_fixes_flow() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/equality-fixes-flow.json");
     let batch = LpBatch::read_json(&path).expect("Failed to read the linear program.");
 
-    let simd = solve_batch::<f64x4>(&batch);
-    let scalar = solve_batch::<f64>(&batch);
-
-    assert!(simd[0].1.converged(), "{:?}", simd[0].1);
-    assert_eq!(simd[0].1, scalar[0].1);
-    assert_close(simd[0].0, scalar[0].0, 1e-6 * scalar[0].0.abs());
+    let results = solve_batch_checked(&batch);
+    assert!(results[0].1.converged(), "{:?}", results[0].1);
 }
 
 /// A program from a medium-size benchmark model that reaches an acceptable iterate, after which
@@ -620,12 +668,8 @@ fn rounding_after_acceptable_iterate() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/rounding-after-acceptable.json");
     let batch = LpBatch::read_json(&path).expect("Failed to read the linear program.");
 
-    let simd = solve_batch::<f64x4>(&batch);
-    let scalar = solve_batch::<f64>(&batch);
-
-    assert!(simd[0].1.converged(), "{:?}", simd[0].1);
-    assert_eq!(simd[0].1, scalar[0].1);
-    assert_close(simd[0].0, scalar[0].0, 1e-6 * scalar[0].0.abs());
+    let results = solve_batch_checked(&batch);
+    assert!(results[0].1.converged(), "{:?}", results[0].1);
 }
 
 /// A program from a medium-size benchmark model whose optimal objective is close to zero. The gap
@@ -635,17 +679,12 @@ fn rounding_after_acceptable_iterate() {
 fn objective_near_zero() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/objective-near-zero.json");
     let batch = LpBatch::read_json(&path).expect("Failed to read the linear program.");
-
-    let simd = solve_batch::<f64x4>(&batch);
-    let scalar = solve_batch::<f64>(&batch);
-
-    assert!(simd[0].1.converged(), "{:?}", simd[0].1);
-    assert_eq!(simd[0].1, scalar[0].1);
-    assert_close(simd[0].0, scalar[0].0, 1e-6 * scalar[0].0.abs().max(1.0));
+    let results = solve_batch_checked(&batch);
+    assert!(results[0].1.converged(), "{:?}", results[0].1);
 }
 
 /// The programs captured from the random benchmark models reach the objective Clp found, and
-/// take the same number of iterations whether solved one or four at a time.
+/// take the same number of iterations however they are solved.
 #[test]
 fn fixtures_match_reference_objective() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ipm-common/fixtures");
@@ -655,18 +694,44 @@ fn fixtures_match_reference_objective() {
     for batch in &fixtures {
         assert_eq!(batch.reference_objective.len(), batch.num_lps());
 
-        let simd = solve_batch::<f64x4>(batch);
-        let scalar = solve_batch::<f64>(batch);
-
-        for (lp, ((objective, status), (scalar_objective, scalar_status))) in simd.iter().zip(&scalar).enumerate() {
+        for (lp, (objective, status)) in solve_batch_checked(batch).iter().enumerate() {
             assert!(status.converged(), "{}: program {lp} did not converge", batch.name);
-            assert_eq!(status, scalar_status, "{}: program {lp}", batch.name);
-
             let reference = batch.reference_objective[lp];
-            let tolerance = 1e-6 * reference.abs().max(1.0);
             assert!(
-                (objective - reference).abs() <= tolerance && (scalar_objective - reference).abs() <= tolerance,
-                "{}: program {lp} has objective {objective} ({scalar_objective} one at a time) but the reference is {reference}",
+                (objective - reference).abs() <= 1e-6 * reference.abs().max(1.0),
+                "{}: program {lp} has objective {objective} but the reference is {reference}",
+                batch.name
+            );
+        }
+    }
+}
+
+/// Single precision reaches its looser tolerances on the captured programs, the same way at
+/// every SIMD level.
+#[test]
+fn single_precision() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ipm-common/fixtures");
+    let tolerances = Tolerances::single_precision();
+
+    for batch in LpBatch::read_json_dir(&dir).unwrap() {
+        let results = solve_batch::<f32>(&batch, Level::new(), false, &tolerances);
+        let baseline = solve_batch::<f32>(&batch, Level::baseline(), false, &tolerances);
+        for (lp, ((objective, status), (base_objective, base_status))) in results.iter().zip(&baseline).enumerate() {
+            assert!(status.converged(), "{}: program {lp}: {status:?}", batch.name);
+            assert_eq!(
+                status, base_status,
+                "{}: program {lp} at the baseline level",
+                batch.name
+            );
+            assert_same(
+                &[*objective],
+                &[*base_objective],
+                &format!("{}: program {lp}", batch.name),
+            );
+            let reference = batch.reference_objective[lp];
+            assert!(
+                (objective - reference).abs() <= 1e-4 * reference.abs().max(1.0),
+                "{}: program {lp} has objective {objective} but the reference is {reference}",
                 batch.name
             );
         }

@@ -1,15 +1,22 @@
-use std::fmt::Debug;
-use std::iter::Sum;
+use fearless_simd::{Select, Simd, SimdBase, SimdFloat, f32x8, f64x8};
 use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
-use wide::f64x4;
 
-/// A group of `f64` values that are operated on together, one per linear program.
+/// The number of linear programs solved together, one in each lane.
 ///
-/// The interior point kernel is written once against this trait. With `f64` it solves one
-/// program at a time, which is the reference to test against; with [`f64x4`] it solves four.
+/// The width is the same at every SIMD level, so a program's result does not depend on the CPU:
+/// on a CPU with narrower registers each operation is split into several instructions.
+pub const LANES: usize = 8;
+
+/// A group of [`LANES`] values that are operated on together, one per linear program.
+///
+/// The interior point kernel is written once against this trait, for each precision and each
+/// SIMD level. A value carries the proof, its `Level`, that the instructions it uses are
+/// available; creating a value from scalars needs that proof.
+///
+/// The constants depend on the precision: each is a value in the kernel's arithmetic that must be
+/// representable.
 pub trait Lanes:
     Copy
-    + Debug
     + Send
     + Sync
     + 'static
@@ -20,16 +27,30 @@ pub trait Lanes:
     + Neg<Output = Self>
     + AddAssign
     + SubAssign
-    + Sum<Self>
 {
-    /// The number of values in the group.
-    const LANES: usize;
+    /// The proof that the SIMD instructions are available.
+    type Level: Copy + Send + Sync + 'static;
+    /// The type of each lane.
+    type Real: Copy + Default + Send + Sync + 'static;
+
+    /// The smallest positive normal value.
+    const MIN_POSITIVE: f64;
+    /// The pivot given to a row whose pivot is exactly zero; see the factorisation.
+    const SKIPPED_PIVOT: f64;
+    /// The diagonal of the normal matrix for a row with neither bound.
+    const FREE_ROW_DIAGONAL: f64;
 
     /// The same value in every lane.
-    fn splat(value: f64) -> Self;
+    fn splat(level: Self::Level, value: f64) -> Self;
 
     /// A group with the value of `f(lane)` in each lane.
-    fn from_fn(f: impl FnMut(usize) -> f64) -> Self;
+    fn from_fn(level: Self::Level, f: impl FnMut(usize) -> f64) -> Self;
+
+    /// A group from the value of each lane.
+    fn load(level: Self::Level, values: [Self::Real; LANES]) -> Self;
+
+    /// The value of each lane.
+    fn store(self) -> [Self::Real; LANES];
 
     /// The value in one lane.
     fn lane(self, lane: usize) -> f64;
@@ -47,93 +68,142 @@ pub trait Lanes:
     fn select_le(self, other: Self, if_true: Self, if_false: Self) -> Self;
 
     fn abs(self) -> Self;
+
+    /// Run `f` with the instructions of `level` enabled. The kernel's functions are inlined into
+    /// `f`, so that they are compiled for those instructions.
+    fn vectorize<R>(level: Self::Level, f: impl FnOnce() -> R) -> R;
 }
 
-impl Lanes for f64 {
-    const LANES: usize = 1;
+impl<S: Simd> Lanes for f64x8<S> {
+    type Level = S;
+    type Real = f64;
 
-    #[inline]
-    fn splat(value: f64) -> Self {
-        value
+    const MIN_POSITIVE: f64 = f64::MIN_POSITIVE;
+    const SKIPPED_PIVOT: f64 = 1e128;
+    const FREE_ROW_DIAGONAL: f64 = 1e100;
+
+    #[inline(always)]
+    fn splat(level: S, value: f64) -> Self {
+        <f64x8<S> as SimdBase<S>>::splat(level, value)
     }
 
-    #[inline]
-    fn from_fn(mut f: impl FnMut(usize) -> f64) -> Self {
-        f(0)
+    #[inline(always)]
+    fn from_fn(level: S, f: impl FnMut(usize) -> f64) -> Self {
+        <f64x8<S> as SimdBase<S>>::from_fn(level, f)
     }
 
-    #[inline]
-    fn lane(self, _lane: usize) -> f64 {
-        self
+    #[inline(always)]
+    fn load(level: S, values: [f64; LANES]) -> Self {
+        <f64x8<S> as SimdBase<S>>::from_slice(level, &values)
     }
 
-    #[inline]
-    fn max(self, other: Self) -> Self {
-        f64::max(self, other)
+    #[inline(always)]
+    fn store(self) -> [f64; LANES] {
+        self.to_array()
     }
 
-    #[inline]
-    fn min(self, other: Self) -> Self {
-        f64::min(self, other)
-    }
-
-    #[inline]
-    fn sqrt(self) -> Self {
-        f64::sqrt(self)
-    }
-
-    #[inline]
-    fn select_le(self, other: Self, if_true: Self, if_false: Self) -> Self {
-        if self <= other { if_true } else { if_false }
-    }
-
-    #[inline]
-    fn abs(self) -> Self {
-        f64::abs(self)
-    }
-}
-
-impl Lanes for f64x4 {
-    const LANES: usize = 4;
-
-    #[inline]
-    fn splat(value: f64) -> Self {
-        f64x4::splat(value)
-    }
-
-    #[inline]
-    fn from_fn(f: impl FnMut(usize) -> f64) -> Self {
-        f64x4::from(std::array::from_fn::<f64, 4, _>(f))
-    }
-
-    #[inline]
+    #[inline(always)]
     fn lane(self, lane: usize) -> f64 {
-        self.as_array()[lane]
+        self[lane]
     }
 
-    // The `fast_` forms do not handle NaN, which costs several times as much without AVX.
-    #[inline]
+    #[inline(always)]
     fn max(self, other: Self) -> Self {
-        f64x4::fast_max(self, other)
+        SimdBase::max(self, other)
     }
 
-    #[inline]
+    #[inline(always)]
     fn min(self, other: Self) -> Self {
-        f64x4::fast_min(self, other)
+        SimdBase::min(self, other)
     }
 
-    #[inline]
+    #[inline(always)]
     fn sqrt(self) -> Self {
-        f64x4::sqrt(self)
+        SimdFloat::sqrt(self)
     }
 
-    #[inline]
+    #[inline(always)]
     fn select_le(self, other: Self, if_true: Self, if_false: Self) -> Self {
         self.simd_le(other).select(if_true, if_false)
     }
 
-    #[inline]
+    #[inline(always)]
     fn abs(self) -> Self {
-        f64x4::abs(self)
+        SimdBase::abs(self)
+    }
+
+    #[inline(always)]
+    fn vectorize<R>(level: S, f: impl FnOnce() -> R) -> R {
+        level.vectorize(f)
+    }
+}
+
+/// A value of the kernel's arithmetic in single precision.
+#[inline(always)]
+fn to_f32(value: f64) -> f32 {
+    value as f32
+}
+
+impl<S: Simd> Lanes for f32x8<S> {
+    type Level = S;
+    type Real = f32;
+
+    const MIN_POSITIVE: f64 = f32::MIN_POSITIVE as f64;
+    const SKIPPED_PIVOT: f64 = 1e30;
+    const FREE_ROW_DIAGONAL: f64 = 1e30;
+
+    #[inline(always)]
+    fn splat(level: S, value: f64) -> Self {
+        <f32x8<S> as SimdBase<S>>::splat(level, to_f32(value))
+    }
+
+    #[inline(always)]
+    fn from_fn(level: S, mut f: impl FnMut(usize) -> f64) -> Self {
+        <f32x8<S> as SimdBase<S>>::from_fn(level, |lane| to_f32(f(lane)))
+    }
+
+    #[inline(always)]
+    fn load(level: S, values: [f32; LANES]) -> Self {
+        <f32x8<S> as SimdBase<S>>::from_slice(level, &values)
+    }
+
+    #[inline(always)]
+    fn store(self) -> [f32; LANES] {
+        self.to_array()
+    }
+
+    #[inline(always)]
+    fn lane(self, lane: usize) -> f64 {
+        self[lane] as f64
+    }
+
+    #[inline(always)]
+    fn max(self, other: Self) -> Self {
+        SimdBase::max(self, other)
+    }
+
+    #[inline(always)]
+    fn min(self, other: Self) -> Self {
+        SimdBase::min(self, other)
+    }
+
+    #[inline(always)]
+    fn sqrt(self) -> Self {
+        SimdFloat::sqrt(self)
+    }
+
+    #[inline(always)]
+    fn select_le(self, other: Self, if_true: Self, if_false: Self) -> Self {
+        self.simd_le(other).select(if_true, if_false)
+    }
+
+    #[inline(always)]
+    fn abs(self) -> Self {
+        SimdBase::abs(self)
+    }
+
+    #[inline(always)]
+    fn vectorize<R>(level: S, f: impl FnOnce() -> R) -> R {
+        level.vectorize(f)
     }
 }

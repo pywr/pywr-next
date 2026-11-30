@@ -17,7 +17,7 @@ clp = ["dep:coin-or-sys", "coin-or-sys/clp"]
 cbc = ["dep:coin-or-sys", "coin-or-sys/cbc"]
 highs = ["dep:highs-sys"]
 ipm-ocl = ["dep:ipm-common", "dep:ipm-ocl", "dep:ocl"]
-ipm-simd = ["dep:ipm-common", "dep:ipm-simd", "dep:wide"]
+ipm-simd = ["dep:ipm-common", "dep:ipm-simd"]
 microlp = ["dep:microlp"]
 pyo3 = ["dep:pyo3", "dep:ahash", "arrow/pyarrow"]
 # File formats
@@ -56,7 +56,6 @@ rayon = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-wide = { workspace = true, optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 # rand draws its seeds through getrandom, which needs the JavaScript host in the browser.

@@ -26,6 +26,8 @@ use pywr_core::solvers::MultiStateSolverConfig;
 use pywr_core::solvers::SolverConfig;
 #[cfg(feature = "ipm-ocl")]
 use pywr_core::solvers::{ClIpmF32Settings, ClIpmF64Settings};
+#[cfg(feature = "ipm-simd")]
+use pywr_core::solvers::{F32, F64};
 use pywr_runner_service::{install_interrupt_handler, install_log_router_with};
 use pywr_schema::metric::Metric;
 use pywr_schema::{
@@ -339,7 +341,12 @@ impl PyModel {
             }
             #[cfg(feature = "ipm-simd")]
             "ipm-simd" => {
-                let solver_config = solver_settings::build_ipm_simd_settings_py(solver_kwargs)?;
+                let solver_config = solver_settings::build_ipm_simd_settings_py::<F64>(solver_kwargs)?;
+                self.run_multi_allowing_threads_py(py, &solver_config)
+            }
+            #[cfg(feature = "ipm-simd")]
+            "ipm-simd-f32" => {
+                let solver_config = solver_settings::build_ipm_simd_settings_py::<F32>(solver_kwargs)?;
                 self.run_multi_allowing_threads_py(py, &solver_config)
             }
             #[cfg(feature = "ipm-ocl")]
@@ -423,7 +430,12 @@ impl PyMultiNetworkModel {
             }
             #[cfg(feature = "ipm-simd")]
             "ipm-simd" => {
-                let solver_config = solver_settings::build_ipm_simd_settings_py(solver_kwargs)?;
+                let solver_config = solver_settings::build_ipm_simd_settings_py::<F64>(solver_kwargs)?;
+                self.run_multi_allowing_threads_py(py, &solver_config)
+            }
+            #[cfg(feature = "ipm-simd")]
+            "ipm-simd-f32" => {
+                let solver_config = solver_settings::build_ipm_simd_settings_py::<F32>(solver_kwargs)?;
                 self.run_multi_allowing_threads_py(py, &solver_config)
             }
             #[cfg(feature = "ipm-ocl")]

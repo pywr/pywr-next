@@ -11,7 +11,7 @@ license.workspace = true
 [dependencies]
 ipm-common = { path = "../ipm-common" }
 nalgebra-sparse = { workspace = true }
-wide = { workspace = true }
+fearless_simd = { workspace = true }
 
 
 [dev-dependencies]

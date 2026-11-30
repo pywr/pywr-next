@@ -22,7 +22,8 @@ feature of the same name:
 | `highs`              | `highs`       | Simplex, and branch and bound   | One at a time             |
 | `cbc`                | `cbc`         | Simplex, and branch and bound   | One at a time             |
 | `microlp`            | `microlp`     | Simplex, and branch and bound   | One at a time             |
-| `ipm-simd`           | `ipm-simd`    | Interior point                  | Four at a time, with SIMD |
+| `ipm-simd`           | `ipm-simd`    | Interior point, double precision | Eight at a time, with SIMD |
+| `ipm-simd-f32`       | `ipm-simd`    | Interior point, single precision | Eight at a time, with SIMD |
 | `clipmf64`           | `ipm-ocl`     | Interior point, double precision | Many at a time on an OpenCL device |
 | `clipmf32`           | `ipm-ocl`     | Interior point, single precision | Many at a time on an OpenCL device |
 
@@ -48,8 +49,12 @@ Mutual exclusivity needs integer variables, which only the solvers with branch a
 
 The interior point solvers solve the programs of many scenarios together. The programs of a model
 share their constraint matrix, and differ only in their bounds and costs, so the work of setting up
-and of each step can be shared: the SIMD solver solves four scenarios at once on each core, and the
+and of each step can be shared: the SIMD solvers solve eight scenarios at once on each core, and the
 OpenCL solvers one scenario on each work item of a device. They suit models with many scenarios.
+
+The SIMD solvers choose their instructions when they start, from those the CPU has: AVX-512, AVX2
+or SSE on x86-64, and NEON on ARM. One build of Pywr is therefore fast on any CPU, and the results
+are the same on all of them.
 
 They differ from the simplex solvers in a few ways that can show in a model's results.
 
@@ -85,11 +90,23 @@ results soon degrade: on a medium-size benchmark model with 100 scenarios, toler
 saved a fifth of the run time and changed the mean annual deficit by 5%, while stopping after a
 fixed number of iterations left most programs infeasible.
 
+### Single precision
+
+`ipm-simd-f32` and `clipmf32` work in single precision. This does more work in each instruction,
+but resolves flows only to about 1e-5 of the size of the program, so these solvers have looser
+tolerances, and on models whose flows and volumes span several orders of magnitude some programs
+cannot be solved to them. Such models need `best_effort` to complete a run. On a medium-size
+benchmark model with 100 scenarios, `ipm-simd-f32` with best effort ran in 70% of the time of
+`ipm-simd`, using the best iterate for about one program in ten thousand, and changed the mean
+annual deficit by 3%.
+
+OpenCL lets a device round single precision division and square roots approximately, and that
+rounding error is enough to change how a solve goes. The OpenCL settings' `exact_divide_sqrt`
+asks for them to be rounded exactly, which brings `clipmf32`'s results close to those of
+`ipm-simd-f32` for a few percent more time.
+
 The OpenCL solvers use the first device of the default OpenCL platform. On most devices double
-precision is much slower than single, but single precision only resolves flows to about 1e-4 of
-their size; the single precision solver has looser tolerances to match. On models whose flows and
-volumes span several orders of magnitude, single precision may not converge at all, and needs
-`best_effort` to complete a run.
+precision is much slower than single.
 
 A device runs each program on a single work item, which is much slower than a CPU core, so the
 OpenCL solvers are only faster than the SIMD solver when there are thousands of programs to solve
