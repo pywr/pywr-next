@@ -69,7 +69,13 @@ impl ParameterBuilder<f64> for BeforeMetricParameterBuilder {
         self: Box<Self>,
         resolution_maps: &ResolutionMaps,
     ) -> Result<MaybeBuiltParameter<f64>, ParameterBuildError> {
-        let metric = resolve_metric_f64!(self, self.metric, resolution_maps, MetricConsumerPhase::Before, "metric");
+        let metric = resolve_metric_f64!(
+            self,
+            self.metric,
+            resolution_maps,
+            MetricConsumerPhase::Before,
+            "metric"
+        );
 
         let p = BeforeMetricParameter {
             meta: self.meta,
