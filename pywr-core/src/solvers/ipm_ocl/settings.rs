@@ -1,12 +1,40 @@
 use crate::solvers::SolverSettings;
-use ipm_ocl::Tolerances;
+use ipm_ocl::{ClReal, Tolerances};
 use std::marker::PhantomData;
 use std::num::NonZeroUsize;
 
+/// Single precision.
 #[derive(PartialEq, Debug)]
 pub struct F32;
+/// Double precision.
 #[derive(PartialEq, Debug)]
 pub struct F64;
+
+/// A precision the OpenCL solver can work in.
+pub trait Precision: Send + Sync + 'static {
+    /// The floating point type.
+    type Real: ClReal + Into<f64>;
+    /// The name of the solver in this precision.
+    const NAME: &'static str;
+    /// The tolerances the solver can meet in this precision.
+    fn default_tolerances() -> Tolerances;
+}
+
+impl Precision for F32 {
+    type Real = f32;
+    const NAME: &'static str = "ipm-ocl-f32";
+    fn default_tolerances() -> Tolerances {
+        Tolerances::single_precision()
+    }
+}
+
+impl Precision for F64 {
+    type Real = f64;
+    const NAME: &'static str = "ipm-ocl-f64";
+    fn default_tolerances() -> Tolerances {
+        Tolerances::default()
+    }
+}
 
 /// Settings for the OpenCL IPM solvers.
 ///
@@ -26,7 +54,7 @@ pub type ClIpmF32Settings = ClIpmSolverSettings<F32>;
 pub type ClIpmF64Settings = ClIpmSolverSettings<F64>;
 
 // Default implementation is a convenience that defers to the builder.
-impl<P> Default for ClIpmSolverSettings<P> {
+impl<P: Precision> Default for ClIpmSolverSettings<P> {
     fn default() -> Self {
         ClIpmSolverSettingsBuilder::default().build()
     }
@@ -46,12 +74,14 @@ impl<P> SolverSettings for ClIpmSolverSettings<P> {
     }
 }
 
-impl<P> ClIpmSolverSettings<P> {
+impl<P: Precision> ClIpmSolverSettings<P> {
     /// Create a new builder for the settings
     pub fn builder() -> ClIpmSolverSettingsBuilder<P> {
         ClIpmSolverSettingsBuilder::default()
     }
+}
 
+impl<P> ClIpmSolverSettings<P> {
     pub fn num_chunks(&self) -> NonZeroUsize {
         self.num_chunks
     }
@@ -71,18 +101,14 @@ impl<P> ClIpmSolverSettings<P> {
 ///
 /// ```
 /// use std::num::NonZeroUsize;
-/// use pywr_core::solvers::ClIpmSolverSettingsBuilder;
-/// // Settings with parallel enabled and 4 threads.
-/// let settings = ClIpmSolverSettingsBuilder::default().parallel().threads(4).build();
+/// use pywr_core::solvers::{ClIpmF32SettingsBuilder, ClIpmF64SettingsBuilder};
+/// // Double precision settings with parallel enabled and 4 threads.
+/// let settings = ClIpmF64SettingsBuilder::default().parallel().threads(4).build();
 ///
-/// let builder = ClIpmSolverSettingsBuilder::default()
+/// // Single precision settings that divide the scenarios into 8 chunks.
+/// let builder = ClIpmF32SettingsBuilder::default()
 ///     .num_chunks(NonZeroUsize::new(8).unwrap());
 /// let settings = builder.build();
-///
-/// let builder = ClIpmSolverSettingsBuilder::default()
-///     .parallel();
-/// let settings = builder.build();
-///
 /// ```
 pub struct ClIpmSolverSettingsBuilder<P> {
     parallel: bool,
@@ -97,14 +123,14 @@ pub struct ClIpmSolverSettingsBuilder<P> {
 pub type ClIpmF32SettingsBuilder = ClIpmSolverSettingsBuilder<F32>;
 pub type ClIpmF64SettingsBuilder = ClIpmSolverSettingsBuilder<F64>;
 
-impl<P> Default for ClIpmSolverSettingsBuilder<P> {
+impl<P: Precision> Default for ClIpmSolverSettingsBuilder<P> {
     fn default() -> Self {
         Self {
             parallel: false,
             threads: 0,
             // Unwrap is safe as the value is non-zero!
             num_chunks: NonZeroUsize::new(4).unwrap(),
-            tolerances: Tolerances::default(),
+            tolerances: P::default_tolerances(),
             max_iterations: NonZeroUsize::new(200).unwrap(),
             ignore_feature_requirements: false,
             precision: PhantomData,
@@ -181,7 +207,7 @@ mod tests {
             threads: 0,
             num_chunks: NonZeroUsize::new(4).unwrap(),
             max_iterations: NonZeroUsize::new(200).unwrap(),
-            tolerances: Tolerances::default(),
+            tolerances: Tolerances::single_precision(),
             ignore_feature_requirements: false,
             precision: PhantomData,
         };

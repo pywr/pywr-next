@@ -5,16 +5,14 @@
 mod common;
 mod lanes;
 mod path_following_direct;
-mod structure;
 
 use common::Matrix;
-pub use ipm_common::{LpBatch, LpOutcome, LpStatus};
+pub use ipm_common::{LpBatch, LpOutcome, LpStatus, MatrixStructure};
 pub use lanes::Lanes;
 pub use path_following_direct::INFINITE_BOUND;
 use path_following_direct::{PathData, Progress, RowData, WorkData, normal_eqn_init, normal_eqn_step};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-pub use structure::MatrixStructure;
 use wide::f64x4;
 
 /// The tolerances a solution must meet.

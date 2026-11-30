@@ -1239,8 +1239,6 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "ipm-common",
- "log",
- "nalgebra-sparse",
  "ocl",
 ]
 

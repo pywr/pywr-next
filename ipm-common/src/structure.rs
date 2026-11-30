@@ -1,4 +1,4 @@
-use ipm_common::{CholeskyPattern, minimum_degree_order};
+use crate::{CholeskyPattern, minimum_degree_order};
 use nalgebra_sparse::CsrMatrix;
 use std::sync::Arc;
 
@@ -6,7 +6,7 @@ use std::sync::Arc;
 ///
 /// Finding the structure is most of the work of setting up a solver, and depends only on where
 /// the matrix's entries are, not on their values. Solvers for programs whose matrices have the
-/// same entries can share one structure; see [`crate::PathFollowingDirectSolver::new`].
+/// same entries can share one structure.
 ///
 /// The rows are factorised in the minimum degree order, which keeps the factor sparse. This is
 /// internal to the solver: bounds and matrix values are given in the order of the matrix as it
@@ -14,18 +14,20 @@ use std::sync::Arc;
 pub struct MatrixStructure {
     num_cols: usize,
     /// The row of the given matrix at each position of the reordered matrix.
-    pub(crate) row_order: Vec<usize>,
+    pub row_order: Vec<usize>,
     /// The position in the reordered matrix of each entry of the given matrix.
-    pub(crate) entry_order: Vec<usize>,
+    pub entry_order: Vec<usize>,
     /// The pattern of the reordered matrix, `A`.
-    pub(crate) a_indptr: Arc<[usize]>,
-    pub(crate) a_indices: Arc<[usize]>,
-    /// The pattern of `A^T`, and the position in it of each entry of `A`.
-    pub(crate) at_indptr: Arc<[usize]>,
-    pub(crate) at_indices: Arc<[usize]>,
-    pub(crate) at_map: Vec<usize>,
+    pub a_indptr: Arc<[usize]>,
+    pub a_indices: Arc<[usize]>,
+    /// The pattern of `A^T`, the position in it of each entry of `A`, and the entry of `A` at each
+    /// of its positions.
+    pub at_indptr: Arc<[usize]>,
+    pub at_indices: Arc<[usize]>,
+    pub at_map: Vec<usize>,
+    pub at_source: Vec<usize>,
     /// The pattern of the Cholesky factor of `A D A^T`.
-    pub(crate) factor: CholeskyPattern,
+    pub factor: CholeskyPattern,
 }
 
 impl MatrixStructure {
@@ -81,6 +83,10 @@ impl MatrixStructure {
         }
 
         let (a_indptr, a_indices, _) = a.disassemble();
+        let mut at_source = vec![0; num_entries];
+        for (index, &position) in at_map.iter().enumerate() {
+            at_source[position] = index;
+        }
 
         Self {
             num_cols,
@@ -91,6 +97,7 @@ impl MatrixStructure {
             at_indptr: at_indptr.into(),
             at_indices: at_indices.into(),
             at_map,
+            at_source,
             factor,
         }
     }

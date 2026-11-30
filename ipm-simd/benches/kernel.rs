@@ -3,7 +3,7 @@
 //! The linear programs are captured from runs of the random benchmark models; see the
 //! `dump_ipm_lps` example in `pywr-core`. Each stage of a solve is timed separately:
 //!
-//! - `symbolic`: finding the sparsity pattern of the Cholesky factor, without reordering.
+//! - `symbolic`: finding the pattern of the Cholesky factor, without reordering.
 //! - `structure`: finding the matrix's structure, which orders the rows and includes the
 //!   symbolic stage. This is done once for every solver of the same matrix.
 //! - `new`: creating a solver from a structure found already.
@@ -14,7 +14,7 @@
 //! The iterations each fixture takes are printed before the timings, because a change to the
 //! algorithm shows there before it shows in the time.
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use ipm_common::SparseNormalCholeskyIndices;
+use ipm_common::CholeskyPattern;
 use ipm_simd::{LpBatch, MatrixStructure, PathFollowingDirectSimdSolver, Tolerances};
 use std::hint::black_box;
 use std::num::NonZeroUsize;
@@ -126,7 +126,7 @@ fn bench_kernel(c: &mut Criterion) {
         group.throughput(Throughput::Elements(1));
 
         group.bench_function(BenchmarkId::new("symbolic", &batch.name), |bencher| {
-            bencher.iter(|| SparseNormalCholeskyIndices::from_matrix(black_box(&matrix)))
+            bencher.iter(|| CholeskyPattern::from_matrix(black_box(&matrix)))
         });
 
         group.bench_function(BenchmarkId::new("structure", &batch.name), |bencher| {
