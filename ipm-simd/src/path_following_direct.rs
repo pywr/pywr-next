@@ -315,6 +315,8 @@ pub struct Progress<T> {
     /// The columns of the best iterate of each lane.
     best_x: Vec<T>,
     best_merit: [f64; MAX_LANES],
+    /// The smallest sum of the complementarity products of each lane so far.
+    best_gap: [f64; MAX_LANES],
     /// The steps taken since the merit last made progress.
     stalled: [u32; MAX_LANES],
 }
@@ -324,6 +326,7 @@ impl<T: Lanes> Progress<T> {
         Self {
             best_x: vec![T::splat(0.0); num_cols],
             best_merit: [f64::INFINITY; MAX_LANES],
+            best_gap: [f64::INFINITY; MAX_LANES],
             stalled: [0; MAX_LANES],
         }
     }
@@ -331,6 +334,7 @@ impl<T: Lanes> Progress<T> {
     /// Forget the iterates of a previous solve.
     pub fn reset(&mut self) {
         self.best_merit = [f64::INFINITY; MAX_LANES];
+        self.best_gap = [f64::INFINITY; MAX_LANES];
         self.stalled = [0; MAX_LANES];
     }
 
@@ -722,7 +726,17 @@ pub fn normal_eqn_step<T: Lanes>(
         // rounding error near the solution, and the solve should then stop at the best one.
         let best_merit = progress.best_merit[lane];
         let had_acceptable = best_merit <= ACCEPTABLE_MULTIPLE;
-        if !finite || ((feasible || had_acceptable) && merit >= PROGRESS_FRACTION * best_merit) {
+        // While the gap is what keeps an iterate from being optimal, a fall in the gap itself is
+        // progress. The merit measures the gap relative to the objective, so where the optimal
+        // objective is near zero it can stay level while the gap falls quickly.
+        let lane_gap = gap.lane(lane);
+        let gap_bound = rel_gap / tolerances.optimality
+            >= (rel_primal / tolerances.primal_feasibility).max(rel_dual / tolerances.dual_feasibility);
+        let gap_progress = gap_bound && lane_gap < PROGRESS_FRACTION * progress.best_gap[lane];
+        if finite && lane_gap < progress.best_gap[lane] {
+            progress.best_gap[lane] = lane_gap;
+        }
+        if !finite || ((feasible || had_acceptable) && merit >= PROGRESS_FRACTION * best_merit && !gap_progress) {
             progress.stalled[lane] += 1;
         } else {
             progress.stalled[lane] = 0;

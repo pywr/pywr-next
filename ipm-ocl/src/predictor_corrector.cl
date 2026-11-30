@@ -60,7 +60,8 @@
 // The scalars of each program.
 #define NUM_PAIRS 0
 #define BEST_MERIT 1
-#define NUM_LP_REALS 2
+#define BEST_GAP 2
+#define NUM_LP_REALS 3
 
 #define STATUS 0
 #define STALLED 1
@@ -353,7 +354,14 @@ uint step(
     int feasible = rel_primal <= ACCEPTABLE_MULTIPLE * tol_primal && rel_dual <= ACCEPTABLE_MULTIPLE * tol_dual;
     REAL best_merit = LP_REAL(BEST_MERIT);
     int had_acceptable = best_merit <= ACCEPTABLE_MULTIPLE;
-    if (!finite || ((feasible || had_acceptable) && merit >= PROGRESS_FRACTION * best_merit)) {
+    // While the gap is what keeps the iterate from being optimal, a fall in the gap itself is
+    // progress; the merit measures the gap relative to the objective, which may be near zero.
+    int gap_bound = rel_gap / tol_optimality >= fmax(rel_primal / tol_primal, rel_dual / tol_dual);
+    int gap_progress = gap_bound && gap < PROGRESS_FRACTION * LP_REAL(BEST_GAP);
+    if (finite && gap < LP_REAL(BEST_GAP)) {
+        LP_REAL(BEST_GAP) = gap;
+    }
+    if (!finite || ((feasible || had_acceptable) && merit >= PROGRESS_FRACTION * best_merit && !gap_progress)) {
         LP_UINT(STALLED) += 1;
     } else {
         LP_UINT(STALLED) = 0;
@@ -537,6 +545,7 @@ __kernel void ipm_init(
     }
 
     LP_REAL(BEST_MERIT) = INFINITY;
+    LP_REAL(BEST_GAP) = INFINITY;
     LP_UINT(STATUS) = RUNNING;
     LP_UINT(STALLED) = 0;
     LP_UINT(ITERATIONS) = 0;
