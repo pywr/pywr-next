@@ -3,8 +3,10 @@
 //! The linear programs are captured from runs of the random benchmark models; see the
 //! `dump_ipm_lps` example in `pywr-core`. Each stage of a solve is timed separately:
 //!
-//! - `symbolic`: finding the sparsity pattern of the Cholesky factor.
-//! - `setup`: building a solver, which includes the symbolic stage.
+//! - `symbolic`: finding the sparsity pattern of the Cholesky factor, without reordering.
+//! - `structure`: finding the matrix's structure, which orders the rows and includes the
+//!   symbolic stage. This is done once for every solver of the same matrix.
+//! - `new`: creating a solver from a structure found already.
 //! - `solve`: solving every program in the fixture, four at a time.
 //! - `factorise`: one numeric Cholesky factorisation.
 //! - `triangular-solve`: one forward and backward substitution.
@@ -13,7 +15,7 @@
 //! algorithm shows there before it shows in the time.
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use ipm_common::SparseNormalCholeskyIndices;
-use ipm_simd::{LpBatch, PathFollowingDirectSimdSolver, Tolerances};
+use ipm_simd::{LpBatch, MatrixStructure, PathFollowingDirectSimdSolver, Tolerances};
 use std::hint::black_box;
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -127,8 +129,20 @@ fn bench_kernel(c: &mut Criterion) {
             bencher.iter(|| SparseNormalCholeskyIndices::from_matrix(black_box(&matrix)))
         });
 
-        group.bench_function(BenchmarkId::new("setup", &batch.name), |bencher| {
-            bencher.iter(|| new_solver(black_box(batch)))
+        group.bench_function(BenchmarkId::new("structure", &batch.name), |bencher| {
+            bencher.iter(|| {
+                MatrixStructure::new(
+                    batch.num_rows,
+                    batch.num_cols,
+                    black_box(&batch.row_offsets),
+                    &batch.col_indices,
+                )
+            })
+        });
+
+        let structure = new_solver(batch).structure().clone();
+        group.bench_function(BenchmarkId::new("new", &batch.name), |bencher| {
+            bencher.iter(|| PathFollowingDirectSimdSolver::new(black_box(structure.clone())))
         });
 
         // The numeric stages are measured at the solution of the first group of programs.

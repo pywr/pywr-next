@@ -658,7 +658,7 @@ mod tests {
         let domain = default_domain();
         let model = ModelBuilder::new(domain, network_builder).build().unwrap();
         // Test all solvers
-        run_all_solvers(&model, &["ipm-ocl-f64", "ipm-simd"], &[], &[]);
+        run_all_solvers(&model, &["ipm-ocl-f64"], &[], &[]);
     }
 
     #[test]
@@ -738,7 +738,7 @@ mod tests {
         let model = model_builder.build().unwrap();
 
         // Test all solvers
-        run_all_solvers(&model, &["ipm-ocl-f64", "ipm-simd"], &[], &[]);
+        run_all_solvers(&model, &["ipm-ocl-f64"], &[], &[]);
     }
 
     #[test]
@@ -887,7 +887,7 @@ mod tests {
         let model = model_builder.build().unwrap();
 
         // Test all solvers
-        run_all_solvers(&model, &["ipm-ocl-f64", "ipm-simd"], &[], &[]);
+        run_all_solvers(&model, &["ipm-ocl-f64"], &[], &[]);
     }
 
     /// A virtual storage on `nodes` with a constant `cost`, a large volume and no reset.
@@ -923,7 +923,7 @@ mod tests {
         );
         model_builder.network_builder().recorder(Box::new(recorder));
         let model = model_builder.build().unwrap();
-        run_all_solvers(&model, &["ipm-ocl-f64", "ipm-simd"], &[], &[]);
+        run_all_solvers(&model, &["ipm-ocl-f64"], &[], &[]);
     }
 
     /// The flow the simple model delivers when nothing stops it.
@@ -1115,7 +1115,7 @@ mod tests {
         let model = model_builder.build().unwrap();
 
         // Test all solvers
-        run_all_solvers(&model, &["ipm-ocl-f64", "ipm-simd"], &[], &[]);
+        run_all_solvers(&model, &["ipm-ocl-f64"], &[], &[]);
     }
 
     #[test]

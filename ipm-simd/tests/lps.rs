@@ -150,6 +150,36 @@ fn bounds_and_costs_far_from_one() {
     assert_close(x[1], 1e-3, 1e-8);
 }
 
+/// Each lane can have its own matrix values, with the same entries.
+#[test]
+fn matrix_values_differ_between_lanes() {
+    // In each lane the first column carries a different loss factor into the sum row.
+    let lp = two_column_lp([2.0, 1.0]);
+    let mut solver = lp.solver::<f64x4>();
+    let factors = [1.0, 0.5, 3.0, 0.0];
+    // The entries in order: row 0 col 0, row 1 col 1, row 2 col 0, row 2 col 1.
+    let values = [
+        f64x4::splat(1.0),
+        f64x4::splat(1.0),
+        f64x4::from(factors),
+        f64x4::splat(1.0),
+    ];
+    solver.set_matrix_values(&values);
+
+    let lower = vec![f64x4::splat(-INF); 3];
+    let upper = vec![f64x4::splat(4.0), f64x4::splat(3.0), f64x4::splat(5.0)];
+    let c = vec![f64x4::splat(2.0), f64x4::splat(1.0)];
+    let solution = solver.solve(&lower, &upper, &c, &Tolerances::default(), MAX_ITERATIONS);
+
+    // `x0 <= 4`, `x1 <= 3` and `factor x0 + x1 <= 5`, maximising `2 x0 + x1`.
+    let expected = [[4.0, 1.0], [4.0, 3.0], [2.0 / 3.0, 3.0], [4.0, 3.0]];
+    for (lane, expected) in expected.iter().enumerate() {
+        assert!(solution.status[lane].converged(), "lane {lane} did not converge");
+        assert_close(solution.x[0].lane(lane), expected[0], 1e-6);
+        assert_close(solution.x[1].lane(lane), expected[1], 1e-6);
+    }
+}
+
 /// Each lane holds its own program, and the lanes do not all converge at the same iteration.
 #[test]
 fn lanes_are_solved_independently() {
@@ -300,6 +330,35 @@ fn storage_slightly_below_empty() {
 
     assert!(status.converged());
     assert_close(x[0], 0.0, 1e-6);
+}
+
+/// A supply limited to `[0, 15]` feeding a demand limited to `[0, 0]` through one column, as a
+/// node row from the shared builder gives on a day with no demand. The column is held at zero by
+/// its own bound and by both rows at once.
+#[test]
+fn zero_demand_with_redundant_lower_bounds() {
+    let lp = Lp {
+        rows: vec![vec![1.0], vec![1.0]],
+        c: vec![10.0],
+    };
+    let (x, status) = lp.solve(&[(0.0, 15.0), (0.0, 0.0)]);
+
+    assert!(status.converged(), "{status:?}");
+    assert_close(x[0], 0.0, 1e-6);
+}
+
+/// One column with two ranged rows, the tighter of which limits it, from a demand and a supply
+/// in series.
+#[test]
+fn two_ranged_rows_on_one_column() {
+    let lp = Lp {
+        rows: vec![vec![1.0], vec![1.0]],
+        c: vec![10.0],
+    };
+    let (x, status) = lp.solve(&[(0.0, 313.0), (0.0, 15.0)]);
+
+    assert!(status.converged(), "{status:?}");
+    assert_close(x[0], 15.0, 1e-6);
 }
 
 /// A row with neither bound does not constrain the program.

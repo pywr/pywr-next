@@ -701,6 +701,7 @@ impl Network {
     pub fn setup_multi_scenario_solver<C>(
         &self,
         scenario_indices: &[ScenarioIndex],
+        state: &NetworkState,
         solver_config: &C,
     ) -> Result<Box<C::Solver>, NetworkSolverSetupError>
     where
@@ -709,7 +710,11 @@ impl Network {
         if !solver_config.ignore_feature_requirements() && !self.check_multi_scenario_solver_features(solver_config) {
             return Err(NetworkSolverSetupError::MissingSolverFeatures);
         }
-        Ok(solver_config.setup(self, scenario_indices.len())?)
+        let const_values: Vec<_> = scenario_indices
+            .iter()
+            .map(|scenario_index| state.state(scenario_index).get_const_parameter_values())
+            .collect();
+        Ok(solver_config.setup(self, &const_values)?)
     }
 
     /// Finalise the run of the network, performing any final calculations and returning

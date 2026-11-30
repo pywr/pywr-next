@@ -20,7 +20,7 @@ NAME="${2:-}"
 
 case "${MODE}" in
   save) CRITERION_ARGS=(--save-baseline "${NAME}"); OUT_NAME="${NAME}" ;;
-  compare) CRITERION_ARGS=(--baseline "${NAME}"); OUT_NAME="${NAME}-compare" ;;
+  compare) CRITERION_ARGS=(--baseline-lenient "${NAME}"); OUT_NAME="${NAME}-compare" ;;
   *) MODE="" ;;
 esac
 

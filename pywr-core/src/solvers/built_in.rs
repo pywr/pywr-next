@@ -14,7 +14,6 @@ use super::{MultiStateSolver, MultiStateSolverConfig};
 use super::{SimdIpmF64Solver, SimdIpmSolverSettings};
 #[cfg(any(feature = "clp", feature = "cbc", feature = "highs", feature = "microlp"))]
 use super::{Solver, SolverConfig};
-#[cfg(any(feature = "clp", feature = "cbc", feature = "highs", feature = "microlp"))]
 use crate::state::ConstParameterValues;
 use crate::{
     network::Network,
@@ -237,14 +236,14 @@ impl MultiStateSolverConfig for BuiltInMultiStateSolverConfig {
         }
     }
 
-    fn setup(&self, network: &Network, num_scenarios: usize) -> Result<Box<Self::Solver>, SolverSetupError> {
+    fn setup(&self, network: &Network, values: &[ConstParameterValues]) -> Result<Box<Self::Solver>, SolverSetupError> {
         let solver = match self {
             #[cfg(feature = "ipm-simd")]
-            Self::SimdIpm(settings) => BuiltInMultiStateSolver::SimdIpm(*settings.setup(network, num_scenarios)?),
+            Self::SimdIpm(settings) => BuiltInMultiStateSolver::SimdIpm(*settings.setup(network, values)?),
             #[cfg(feature = "ipm-ocl")]
-            Self::ClIpmF64(settings) => BuiltInMultiStateSolver::ClIpmF64(*settings.setup(network, num_scenarios)?),
+            Self::ClIpmF64(settings) => BuiltInMultiStateSolver::ClIpmF64(*settings.setup(network, values)?),
             #[cfg(feature = "ipm-ocl")]
-            Self::ClIpmF32(settings) => BuiltInMultiStateSolver::ClIpmF32(*settings.setup(network, num_scenarios)?),
+            Self::ClIpmF32(settings) => BuiltInMultiStateSolver::ClIpmF32(*settings.setup(network, values)?),
         };
 
         Ok(Box::new(solver))

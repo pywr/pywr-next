@@ -5,7 +5,13 @@ use std::ops::{Add, AddAssign};
 use std::time::Duration;
 use thiserror::Error;
 
-#[cfg(any(feature = "cbc", feature = "clp", feature = "highs", feature = "microlp"))]
+#[cfg(any(
+    feature = "cbc",
+    feature = "clp",
+    feature = "highs",
+    feature = "microlp",
+    feature = "ipm-simd"
+))]
 mod builder;
 
 #[cfg(feature = "cbc")]
@@ -214,6 +220,8 @@ pub enum SolverSetupError {
     #[cfg(feature = "highs")]
     #[error("Highs error.")]
     HighsError(#[from] highs::HighsStatusError),
+    #[error("The interior point solver cannot solve this model: {0}")]
+    IpmUnsupported(String),
 }
 
 pub trait SolverConfig: SolverSettings {
@@ -326,7 +334,8 @@ pub trait MultiStateSolverConfig: SolverSettings {
     /// An array of features that this solver provides.
     fn features(&self) -> &'static [SolverFeatures];
 
-    fn setup(&self, network: &Network, num_scenarios: usize) -> Result<Box<Self::Solver>, SolverSetupError>;
+    /// Set up a solver for the scenarios whose constant parameter values are given, in order.
+    fn setup(&self, network: &Network, values: &[ConstParameterValues]) -> Result<Box<Self::Solver>, SolverSetupError>;
 }
 
 pub trait MultiStateSolver: Send {

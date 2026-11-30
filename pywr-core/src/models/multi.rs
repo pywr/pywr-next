@@ -456,7 +456,7 @@ impl MultiNetworkModel {
 
             let solver = entry
                 .network
-                .setup_multi_scenario_solver(scenario_indices, solver_config)
+                .setup_multi_scenario_solver(scenario_indices, &state, solver_config)
                 .map_err(|source| MultiNetworkModelSetupError::SolverSetupError {
                     network: entry.name.clone(),
                     source: Box::new(source),

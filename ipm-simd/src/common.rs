@@ -1,25 +1,25 @@
 use crate::lanes::Lanes;
-use nalgebra_sparse::CsrMatrix;
+use std::sync::Arc;
 
 /// A sparse matrix in compressed sparse row form, with a value per lane for each entry.
+///
+/// The pattern of entries is shared by the solvers for the same matrix structure; the values
+/// are each solver's own.
 pub struct Matrix<T> {
-    pub indptr: Vec<usize>,
-    pub indices: Vec<usize>,
+    pub indptr: Arc<[usize]>,
+    pub indices: Arc<[usize]>,
     pub data: Vec<T>,
     pub size: usize,
 }
 
 impl<T: Lanes> Matrix<T> {
-    pub fn from_sparse_matrix(a: &CsrMatrix<f64>) -> Self {
-        let data = a.values().iter().map(|&v| T::splat(v)).collect();
-        let indptr = a.row_offsets().to_vec();
-        let indices = a.col_indices().to_vec();
-
+    /// A matrix with the given pattern and every value zero.
+    pub fn from_pattern(indptr: Arc<[usize]>, indices: Arc<[usize]>) -> Self {
         Self {
+            size: indptr.len() - 1,
+            data: vec![T::splat(0.0); indices.len()],
             indptr,
             indices,
-            data,
-            size: a.nrows(),
         }
     }
 

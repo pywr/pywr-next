@@ -717,8 +717,10 @@ where
             meta: RecorderMeta::new(name),
             expected_func,
             metric,
-            ulps: 2,
-            epsilon: f64::EPSILON * 2.0,
+            // The same as `AssertionF64RecorderBuilder`, which allows for solvers whose
+            // solutions are not exact, such as interior point methods.
+            ulps: 5,
+            epsilon: 1e-6,
         }
     }
 
