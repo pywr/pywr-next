@@ -104,6 +104,18 @@ impl NodeBuilder {
         .collect()
     }
 
+    /// The metrics of this node's attributes that the solver reads when a time-step starts and
+    /// that can be calculated from any metric, by the attribute's name.
+    ///
+    /// The volume bounds aren't included: they must already be simple metrics, which don't change
+    /// within a time-step.
+    pub(crate) fn attribute_metrics_mut(&mut self) -> Vec<(&'static str, &mut UnresolvedMetricF64)> {
+        [("min_flow", &mut self.min_flow), ("max_flow", &mut self.max_flow)]
+            .into_iter()
+            .filter_map(|(attribute, metric)| Some((attribute, metric.as_mut()?)))
+            .collect()
+    }
+
     pub fn input<N: Into<UnresolvedNode>>(name: N) -> Self {
         Self::new(name, NodeType::Input)
     }
