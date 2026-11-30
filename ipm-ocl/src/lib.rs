@@ -97,7 +97,7 @@ const STEPS_PER_CALL: usize = 8;
 // The layout of the kernel's buffers; see `predictor_corrector.cl`.
 const NUM_COL_VECTORS: usize = 14;
 const NUM_ROW_VECTORS: usize = 34;
-const NUM_LP_REALS: usize = 2;
+const NUM_LP_REALS: usize = 3;
 const NUM_LP_UINTS: usize = 3;
 const STATUS: usize = 0;
 const ITERATIONS: usize = 2;

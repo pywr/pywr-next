@@ -595,6 +595,55 @@ fn active_bound_beside_mass_balance() {
     assert_close(simd[0].0, scalar[0].0, 1e-6 * scalar[0].0.abs());
 }
 
+/// A program from a medium-size benchmark model where single-entry equality rows fix three flows
+/// at zero. An equality row's dual is free, so without dual regularisation it and the flow's dual
+/// grow together without limit, until rounding error in the dual residual stops the solve.
+#[test]
+fn equality_fixes_flow() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/equality-fixes-flow.json");
+    let batch = LpBatch::read_json(&path).expect("Failed to read the linear program.");
+
+    let simd = solve_batch::<f64x4>(&batch);
+    let scalar = solve_batch::<f64>(&batch);
+
+    assert!(simd[0].1.converged(), "{:?}", simd[0].1);
+    assert_eq!(simd[0].1, scalar[0].1);
+    assert_close(simd[0].0, scalar[0].0, 1e-6 * scalar[0].0.abs());
+}
+
+/// A program from a medium-size benchmark model that reaches an acceptable iterate, after which
+/// rounding error throws the iterates far from the solution and they come to look like a ray of
+/// the duals. The solve must stop at the acceptable iterate rather than report the program
+/// infeasible. The program's values must be read exactly for this to happen.
+#[test]
+fn rounding_after_acceptable_iterate() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/rounding-after-acceptable.json");
+    let batch = LpBatch::read_json(&path).expect("Failed to read the linear program.");
+
+    let simd = solve_batch::<f64x4>(&batch);
+    let scalar = solve_batch::<f64>(&batch);
+
+    assert!(simd[0].1.converged(), "{:?}", simd[0].1);
+    assert_eq!(simd[0].1, scalar[0].1);
+    assert_close(simd[0].0, scalar[0].0, 1e-6 * scalar[0].0.abs());
+}
+
+/// A program from a medium-size benchmark model whose optimal objective is close to zero. The gap
+/// relative to the objective stays level while both fall, so the solve must count a falling gap
+/// as progress rather than stop as stalled.
+#[test]
+fn objective_near_zero() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/objective-near-zero.json");
+    let batch = LpBatch::read_json(&path).expect("Failed to read the linear program.");
+
+    let simd = solve_batch::<f64x4>(&batch);
+    let scalar = solve_batch::<f64>(&batch);
+
+    assert!(simd[0].1.converged(), "{:?}", simd[0].1);
+    assert_eq!(simd[0].1, scalar[0].1);
+    assert_close(simd[0].0, scalar[0].0, 1e-6 * scalar[0].0.abs().max(1.0));
+}
+
 /// The programs captured from the random benchmark models reach the objective Clp found, and
 /// take the same number of iterations whether solved one or four at a time.
 #[test]

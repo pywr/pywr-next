@@ -60,7 +60,8 @@
 // The scalars of each program.
 #define NUM_PAIRS 0
 #define BEST_MERIT 1
-#define NUM_LP_REALS 2
+#define BEST_GAP 2
+#define NUM_LP_REALS 3
 
 #define STATUS 0
 #define STALLED 1
@@ -79,6 +80,7 @@
 #define INFINITE_BOUND 1e20
 #define STEP_FRACTION 0.995
 #define PRIMAL_REGULARISATION 1e-10
+#define DUAL_REGULARISATION 1e-8
 #define RAY_TOLERANCE 1e-6
 #define SHORT_STEP 0.1
 #define SAFE_CENTRING 0.5
@@ -351,7 +353,15 @@ uint step(
 
     int feasible = rel_primal <= ACCEPTABLE_MULTIPLE * tol_primal && rel_dual <= ACCEPTABLE_MULTIPLE * tol_dual;
     REAL best_merit = LP_REAL(BEST_MERIT);
-    if (!finite || (feasible && merit >= PROGRESS_FRACTION * best_merit)) {
+    int had_acceptable = best_merit <= ACCEPTABLE_MULTIPLE;
+    // While the gap is what keeps the iterate from being optimal, a fall in the gap itself is
+    // progress; the merit measures the gap relative to the objective, which may be near zero.
+    int gap_bound = rel_gap / tol_optimality >= fmax(rel_primal / tol_primal, rel_dual / tol_dual);
+    int gap_progress = gap_bound && gap < PROGRESS_FRACTION * LP_REAL(BEST_GAP);
+    if (finite && gap < LP_REAL(BEST_GAP)) {
+        LP_REAL(BEST_GAP) = gap;
+    }
+    if (!finite || ((feasible || had_acceptable) && merit >= PROGRESS_FRACTION * best_merit && !gap_progress)) {
         LP_UINT(STALLED) += 1;
     } else {
         LP_UINT(STALLED) = 0;
@@ -366,11 +376,13 @@ uint step(
     if (finite && merit <= 1.0) {
         return OPTIMAL;
     }
-    if (finite && rel_primal > tol_primal && dual_size * RAY_TOLERANCE > 1.0 + norm_c
+    // A ray found after an acceptable iterate is rounding error, not a proof.
+    int acceptable = LP_REAL(BEST_MERIT) <= ACCEPTABLE_MULTIPLE;
+    if (finite && !acceptable && rel_primal > tol_primal && dual_size * RAY_TOLERANCE > 1.0 + norm_c
         && dobj < -RAY_TOLERANCE * dual_size && sqrt(aty_z_sq) < RAY_TOLERANCE * dual_size) {
         return PRIMAL_INFEASIBLE;
     }
-    if (finite && rel_dual > tol_dual && primal_size * RAY_TOLERANCE > 1.0 + norm_b
+    if (finite && !acceptable && rel_dual > tol_dual && primal_size * RAY_TOLERANCE > 1.0 + norm_b
         && pobj > RAY_TOLERANCE * primal_size && sqrt(ax_w_sq) < RAY_TOLERANCE * primal_size) {
         return DUAL_INFEASIBLE;
     }
@@ -403,7 +415,8 @@ uint step(
         ROW(INV_Q, row) = has_lower / (has_lower * ROW(Q, row) + (1.0 - has_lower));
         REAL e = has_slack / (ROW(V, row) * inv_su + ROW(Q, row) * inv_sl + (1.0 - has_slack));
         ROW(E, row) = e;
-        ROW(DIAG, row) = e + ROW(FREE, row) * HUGE_DIAGONAL;
+        REAL equality = (1.0 - has_slack) * (1.0 - ROW(FREE, row));
+        ROW(DIAG, row) = e + ROW(FREE, row) * HUGE_DIAGONAL + equality * DUAL_REGULARISATION;
     }
     factorise(CONTEXT);
 
@@ -532,6 +545,7 @@ __kernel void ipm_init(
     }
 
     LP_REAL(BEST_MERIT) = INFINITY;
+    LP_REAL(BEST_GAP) = INFINITY;
     LP_UINT(STATUS) = RUNNING;
     LP_UINT(STALLED) = 0;
     LP_UINT(ITERATIONS) = 0;
@@ -556,13 +570,20 @@ __kernel void ipm_steps(
     }
     for (uint s = 0; s < num_steps; s++) {
         uint outcome = step(CONTEXT, lp_reals, lp_uints, tol_primal, tol_dual, tol_optimality);
-        if (outcome != RUNNING) {
-            LP_UINT(STATUS) = outcome;
-            return;
+        if (outcome == RUNNING) {
+            LP_UINT(ITERATIONS) += 1;
+            if (LP_UINT(ITERATIONS) >= max_iterations) {
+                outcome = ITERATION_LIMIT;
+            }
         }
-        LP_UINT(ITERATIONS) += 1;
-        if (LP_UINT(ITERATIONS) >= max_iterations) {
-            LP_UINT(STATUS) = ITERATION_LIMIT;
+        if (outcome != RUNNING) {
+            // A program that is not optimal is returned to its best iterate, where it has one.
+            if (outcome != OPTIMAL && isfinite(LP_REAL(BEST_MERIT))) {
+                for (uint col = 0; col < ncols; col++) {
+                    COL(X, col) = COL(BEST_X, col);
+                }
+            }
+            LP_UINT(STATUS) = outcome;
             return;
         }
     }

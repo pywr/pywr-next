@@ -153,7 +153,8 @@ impl<T: Lanes> PathFollowingDirectSolver<T> {
     /// progress. A lane that stops making progress is optimal if its best iterate came within a
     /// thousand times every tolerance, and is returned to that iterate; otherwise it has failed
     /// for numerical reasons. The returned status gives the outcome of each lane; the solution of
-    /// a lane that is not optimal is its last iterate.
+    /// a lane that is not optimal is its best iterate, which may be far from feasible, or its last
+    /// iterate if no iterate was finite.
     pub fn solve(
         &mut self,
         row_lower: &[T],
@@ -213,6 +214,13 @@ impl<T: Lanes> PathFollowingDirectSolver<T> {
             if done == all_lanes {
                 break;
             }
+        }
+
+        let not_optimal = (0..T::LANES)
+            .filter(|&lane| !self.status[lane].converged())
+            .fold(0u32, |lanes, lane| lanes | (1 << lane));
+        if not_optimal != 0 {
+            self.progress.restore_best(not_optimal, &mut self.path.x);
         }
 
         Solution {

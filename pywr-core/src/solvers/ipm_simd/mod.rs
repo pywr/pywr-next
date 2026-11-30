@@ -89,6 +89,8 @@ pub struct SimdIpmF64Solver {
     selection: Selection,
     tolerances: Tolerances,
     max_iterations: NonZeroUsize,
+    best_effort: bool,
+    volume_tolerance: f64,
     num_scenarios: usize,
 }
 
@@ -144,6 +146,8 @@ impl MultiStateSolverConfig for SimdIpmSolverSettings {
             selection,
             tolerances: self.tolerances(),
             max_iterations: self.max_iterations(),
+            best_effort: self.best_effort(),
+            volume_tolerance: self.volume_tolerance(),
             num_scenarios: values.len(),
         }))
     }
@@ -213,6 +217,8 @@ impl MultiStateSolver for SimdIpmF64Solver {
         let selection = &self.selection;
         let tolerances = &self.tolerances;
         let max_iterations = self.max_iterations;
+        let best_effort = self.best_effort;
+        let volume_tolerance = self.volume_tolerance;
 
         // The timings are summed over the chunks; when the chunks are solved in parallel this
         // is the total time across all threads, not the elapsed time.
@@ -236,6 +242,7 @@ impl MultiStateSolver for SimdIpmF64Solver {
                 record_lp_status(
                     &solution.status[..chunk_states.len()],
                     chunk_index * LANES,
+                    best_effort,
                     &mut timings,
                 )?;
 
@@ -251,12 +258,37 @@ impl MultiStateSolver for SimdIpmF64Solver {
                     }
                 }
                 for state in chunk_states.iter_mut() {
-                    state.complete(network, timestep)?;
+                    state.complete_with_volume_tolerance(network, timestep, volume_tolerance)?;
                 }
                 timings.save_solution += start_save_solution.elapsed();
 
                 Ok(timings)
             })
             .try_reduce(SolverTimings::default, |a, b| Ok(a + b))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SimdIpmSolverSettingsBuilder;
+    use crate::test_utils::simple_model;
+    use std::num::NonZeroUsize;
+
+    /// With too few iterations to solve, a run fails, unless the solver makes its best effort.
+    #[test]
+    fn best_effort_completes_the_run() {
+        let model = simple_model(5, None).build().expect("Failed to build the model.");
+        let one = NonZeroUsize::new(1).unwrap();
+
+        let settings = SimdIpmSolverSettingsBuilder::default().max_iterations(one).build();
+        assert!(model.run_multi_scenario(&settings).is_err());
+
+        let settings = SimdIpmSolverSettingsBuilder::default()
+            .max_iterations(one)
+            .best_effort()
+            .build();
+        model
+            .run_multi_scenario(&settings)
+            .expect("A best effort run should complete.");
     }
 }

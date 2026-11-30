@@ -65,6 +65,32 @@ They differ from the simplex solvers in a few ways that can show in a model's re
   was for and why: whether it was infeasible, unbounded, reached the iteration limit, or was lost to
   rounding error.
 
+Because their flows are approximate, a storage's volume may end a time-step slightly outside its
+bounds. It is clamped to them, and is a mass-balance error only if it is further out than the
+solver's volume tolerance: by default a thousand times its primal feasibility tolerance, relative
+to the storage's max volume. The setting `volume_tolerance` changes this.
+
+### Best effort
+
+With the setting `best_effort`, a program that the solver cannot solve to its tolerances does not
+stop the run. The solver uses its best iterate instead, the number of programs that needed this is
+reported in the solver's timings, and volumes are clamped to their bounds without a mass-balance
+error. This is for runs where finishing matters more than accuracy. The flows of such a program
+can be far from feasible, so results are only as good as the share of programs that were solved
+allows.
+
+Relaxing the tolerances or the iteration limit is rarely a good way to make a run faster. The
+iterations an interior point method needs fall only slowly as its tolerances are relaxed, and the
+results soon degrade: on a medium-size benchmark model with 100 scenarios, tolerances of `1e-4`
+saved a fifth of the run time and changed the mean annual deficit by 5%, while stopping after a
+fixed number of iterations left most programs infeasible.
+
 The OpenCL solvers use the first device of the default OpenCL platform. On most devices double
 precision is much slower than single, but single precision only resolves flows to about 1e-4 of
-their size; the single precision solver has looser tolerances to match.
+their size; the single precision solver has looser tolerances to match. On models whose flows and
+volumes span several orders of magnitude, single precision may not converge at all, and needs
+`best_effort` to complete a run.
+
+A device runs each program on a single work item, which is much slower than a CPU core, so the
+OpenCL solvers are only faster than the SIMD solver when there are thousands of programs to solve
+at once.

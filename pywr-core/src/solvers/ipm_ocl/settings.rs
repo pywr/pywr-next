@@ -1,4 +1,5 @@
 use crate::solvers::SolverSettings;
+use crate::solvers::ipm_status::default_volume_tolerance;
 use ipm_ocl::{ClReal, Tolerances};
 use std::marker::PhantomData;
 use std::num::NonZeroUsize;
@@ -47,6 +48,8 @@ pub struct ClIpmSolverSettings<P> {
     tolerances: Tolerances,
     max_iterations: NonZeroUsize,
     ignore_feature_requirements: bool,
+    best_effort: bool,
+    volume_tolerance: Option<f64>,
     precision: PhantomData<P>,
 }
 
@@ -93,6 +96,16 @@ impl<P> ClIpmSolverSettings<P> {
     pub fn max_iterations(&self) -> NonZeroUsize {
         self.max_iterations
     }
+
+    pub fn best_effort(&self) -> bool {
+        self.best_effort
+    }
+
+    /// See [`ClIpmSolverSettingsBuilder::volume_tolerance`].
+    pub fn volume_tolerance(&self) -> f64 {
+        self.volume_tolerance
+            .unwrap_or_else(|| default_volume_tolerance(self.tolerances.primal_feasibility, self.best_effort))
+    }
 }
 
 /// Builder for [`ClIpmSolverSettings`].
@@ -117,6 +130,8 @@ pub struct ClIpmSolverSettingsBuilder<P> {
     tolerances: Tolerances,
     max_iterations: NonZeroUsize,
     ignore_feature_requirements: bool,
+    best_effort: bool,
+    volume_tolerance: Option<f64>,
     precision: PhantomData<P>,
 }
 
@@ -133,6 +148,8 @@ impl<P: Precision> Default for ClIpmSolverSettingsBuilder<P> {
             tolerances: P::default_tolerances(),
             max_iterations: NonZeroUsize::new(200).unwrap(),
             ignore_feature_requirements: false,
+            best_effort: false,
+            volume_tolerance: None,
             precision: PhantomData,
         }
     }
@@ -179,6 +196,26 @@ impl<P> ClIpmSolverSettingsBuilder<P> {
         self
     }
 
+    /// Use the best iterate of a program that is not solved to optimality, rather than stopping
+    /// the run with an error.
+    ///
+    /// This is for runs where a fast approximate answer is more use than an accurate one, such as
+    /// a heuristic during optimisation. The flows of such a program may be far from feasible or
+    /// optimal; the number of them is reported in the solver's timings. Unless a volume tolerance
+    /// is given, volumes are clamped to their bounds without a mass-balance error.
+    pub fn best_effort(mut self) -> Self {
+        self.best_effort = true;
+        self
+    }
+
+    /// How far, relative to its max volume, a storage's volume may be outside its bounds before it
+    /// is a mass-balance error. The default is a thousand times the primal feasibility tolerance,
+    /// or no limit with [`Self::best_effort`].
+    pub fn volume_tolerance(mut self, tolerance: f64) -> Self {
+        self.volume_tolerance = Some(tolerance);
+        self
+    }
+
     /// Construct a [`ClIpmSolverSettings`] from the builder.
     pub fn build(self) -> ClIpmSolverSettings<P> {
         ClIpmSolverSettings {
@@ -188,6 +225,8 @@ impl<P> ClIpmSolverSettingsBuilder<P> {
             tolerances: self.tolerances,
             max_iterations: self.max_iterations,
             ignore_feature_requirements: self.ignore_feature_requirements,
+            best_effort: self.best_effort,
+            volume_tolerance: self.volume_tolerance,
             precision: self.precision,
         }
     }
@@ -209,6 +248,8 @@ mod tests {
             max_iterations: NonZeroUsize::new(200).unwrap(),
             tolerances: Tolerances::single_precision(),
             ignore_feature_requirements: false,
+            best_effort: false,
+            volume_tolerance: None,
             precision: PhantomData,
         };
         let settings_from_builder = ClIpmF32SettingsBuilder::default().parallel().build();

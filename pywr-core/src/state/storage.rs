@@ -76,27 +76,66 @@ impl StorageState {
     /// Finalise the storage state at the end of the time-step.
     ///
     /// This will clamp the volume to the min and max volume range and update the proportional volume.
-    pub fn finalise(&mut self, min_volume: f64, max_volume: f64) {
-        self.clamp(min_volume, max_volume);
+    /// See [`Self::clamp`] for `relative_tolerance`.
+    pub fn finalise(&mut self, min_volume: f64, max_volume: f64, relative_tolerance: f64) {
+        self.clamp(min_volume, max_volume, relative_tolerance);
         self.max_volume = max_volume;
     }
 
-    /// Ensure the volume is within the min and max volume range (inclusive). If the volume
-    /// is more than 1E6 outside the min or max volume then this function will panic,
-    /// reporting a mass-balance message.
-    fn clamp(&mut self, min_volume: f64, max_volume: f64) {
-        if (self.volume - min_volume) < -STORAGE_MASS_BALANCE_TOLERANCE {
+    /// Ensure the volume is within the min and max volume range (inclusive). If the volume is
+    /// further outside the range than the tolerance then this function will panic, reporting a
+    /// mass-balance message.
+    ///
+    /// The tolerance is the larger of [`STORAGE_MASS_BALANCE_TOLERANCE`] and `relative_tolerance`
+    /// times the magnitude of the max volume. A solver whose flows are only approximate gives a
+    /// relative tolerance to match their accuracy; an exact solver gives zero.
+    fn clamp(&mut self, min_volume: f64, max_volume: f64, relative_tolerance: f64) {
+        let tolerance = STORAGE_MASS_BALANCE_TOLERANCE.max(relative_tolerance * max_volume.abs());
+        if (self.volume - min_volume) < -tolerance {
             panic!(
                 "Mass-balance error detected. Volume ({}) is smaller than minimum volume ({}).",
                 self.volume, min_volume
             );
         }
-        if (self.volume - max_volume) > STORAGE_MASS_BALANCE_TOLERANCE {
+        if (self.volume - max_volume) > tolerance {
             panic!(
                 "Mass-balance error detected. Volume ({}) is greater than maximum volume ({}).",
                 self.volume, max_volume,
             );
         }
         self.volume = self.volume.clamp(min_volume, max_volume);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StorageState;
+
+    /// A volume just above its max is clamped without a mass-balance error.
+    #[test]
+    fn small_excess_is_clamped() {
+        let mut state = StorageState::new(1000.0 + 1e-7, 1000.0);
+        state.finalise(0.0, 1000.0, 0.0);
+        assert_eq!(state.volume(), 1000.0);
+    }
+
+    /// An exact solver's flows must balance to the absolute tolerance.
+    #[test]
+    #[should_panic(expected = "Mass-balance error")]
+    fn excess_beyond_tolerance_panics() {
+        let mut state = StorageState::new(1000.5, 1000.0);
+        state.finalise(0.0, 1000.0, 0.0);
+    }
+
+    /// An approximate solver's tolerance is relative to the max volume, below as well as above.
+    #[test]
+    fn relative_tolerance_scales_with_max_volume() {
+        let mut state = StorageState::new(1000.5, 1000.0);
+        state.finalise(0.0, 1000.0, 1e-3);
+        assert_eq!(state.volume(), 1000.0);
+
+        let mut state = StorageState::new(-0.5, 1000.0);
+        state.finalise(0.0, 1000.0, 1e-3);
+        assert_eq!(state.volume(), 0.0);
     }
 }
