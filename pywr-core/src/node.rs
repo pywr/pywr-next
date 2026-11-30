@@ -638,6 +638,18 @@ impl Node {
         }
     }
 
+    /// Whether the node defines a minimum flow. Its value may still be zero.
+    ///
+    /// Storage nodes have no flow constraints, so this is always false for them.
+    pub fn has_min_flow(&self) -> bool {
+        match self {
+            Self::Input(n) => n.flow_constraints.has_min_flow(),
+            Self::Link(n) => n.flow_constraints.has_min_flow(),
+            Self::Output(n) => n.flow_constraints.has_min_flow(),
+            Self::Storage(_) => false,
+        }
+    }
+
     pub fn get_min_flow(&self, network: &Network, state: &State) -> Result<f64, NodeError> {
         match self {
             Self::Input(n) => Ok(n.get_min_flow(network, state)?),
@@ -939,6 +951,11 @@ impl FlowConstraints {
 
     pub fn is_max_flow_unconstrained(&self) -> bool {
         self.max_flow.is_none()
+    }
+
+    /// Whether a minimum flow is defined. Its value may still be zero.
+    pub fn has_min_flow(&self) -> bool {
+        self.min_flow.is_some()
     }
 }
 

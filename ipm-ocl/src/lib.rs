@@ -1,4 +1,5 @@
 use ipm_common::SparseNormalCholeskyIndices;
+pub use ipm_common::{LpBatch, LpStatus};
 use log::debug;
 use nalgebra_sparse::csr::CsrMatrix;
 use std::num::NonZeroUsize;
@@ -321,6 +322,7 @@ where
     tmp_buffer: ocl::Buffer<T>,
     rhs_buffer: ocl::Buffer<T>,
     status_buffer: ocl::Buffer<u8>,
+    iterations_buffer: ocl::Buffer<u32>,
 }
 
 impl<T> PathFollowingDirectClBuffers<T>
@@ -395,6 +397,12 @@ where
             .len(num_lps)
             .build()?;
 
+        let iterations_buffer = ocl::Buffer::<u32>::builder()
+            .queue(queue.clone())
+            .flags(ocl::flags::MEM_READ_WRITE)
+            .len(num_lps)
+            .build()?;
+
         Ok(Self {
             a_buffers,
             at_buffers,
@@ -407,6 +415,7 @@ where
             tmp_buffer,
             rhs_buffer,
             status_buffer,
+            iterations_buffer,
         })
     }
 }
@@ -421,6 +430,17 @@ where
     // kernel_normal_eq_solve: ocl::Kernel,
     solution: Vec<T>,
     status: Vec<u8>,
+    iterations: Vec<u32>,
+    lp_status: Vec<LpStatus>,
+}
+
+/// The result of solving a batch of linear programs.
+pub struct ClSolution<'a, T> {
+    /// The value of each column for each program; column `j` of program `i` is at
+    /// `j * num_lps + i`.
+    pub x: &'a [T],
+    /// The status of each program.
+    pub status: &'a [LpStatus],
 }
 
 impl<T> PathFollowingDirectClSolver<T>
@@ -504,10 +524,13 @@ where
             .arg(&buffers.tmp_buffer)
             .arg(&buffers.rhs_buffer)
             .arg(&buffers.status_buffer)
+            .arg(&buffers.iterations_buffer)
             .build()?;
 
         let solution: Vec<T> = vec![T::default(); num_cols * num_lps as usize];
         let status = vec![0u8; num_lps as usize];
+        let iterations = vec![0u32; num_lps as usize];
+        let lp_status = vec![LpStatus::default(); num_lps as usize];
 
         Ok(Self {
             buffers,
@@ -515,10 +538,23 @@ where
             kernel_normal_eq_step,
             solution,
             status,
+            iterations,
+            lp_status,
         })
     }
 
-    pub fn solve(&mut self, queue: &ocl::Queue, b: &[T], c: &[T], max_iterations: NonZeroUsize) -> ocl::Result<&[T]> {
+    /// Solve every linear program in the batch.
+    ///
+    /// The solve stops when every program has converged or after `max_iterations` calls of the
+    /// kernel, each of which takes a block of steps. Programs that did not converge are reported
+    /// in the returned status; their solution is the last iterate.
+    pub fn solve(
+        &mut self,
+        queue: &ocl::Queue,
+        b: &[T],
+        c: &[T],
+        max_iterations: NonZeroUsize,
+    ) -> ocl::Result<ClSolution<'_, T>> {
         // Copy b & c to the device
         self.buffers.b_buffer.write(b).enq()?;
         self.buffers.c_buffer.write(c).enq()?;
@@ -527,39 +563,46 @@ where
             self.kernel_normal_init.enq()?;
         }
 
-        // self.buffers.path_buffers.x.read(&mut self.solution).enq()?;
-        // self.queue.finish()?;
+        // The kernel counts the steps each program takes; start the counts from zero.
+        self.iterations.fill(0);
+        self.buffers.iterations_buffer.write(&self.iterations).enq()?;
+
+        // Each call of the kernel takes a block of steps, and stops early for a program that
+        // has converged. `max_iterations` limits the number of calls, not the number of steps.
         let mut iter = 0;
 
-        let last_iteration = loop {
-            if iter >= max_iterations.get() {
-                break None;
-            }
-
+        loop {
             unsafe {
                 self.kernel_normal_eq_step.enq()?;
             }
 
+            // The kernel reports zero for a program that has converged.
             self.buffers.status_buffer.read(&mut self.status).enq()?;
-            // self.queue.finish()?;
 
-            let all_complete: bool = self.status.iter().all(|&s| s == 0);
-            if all_complete {
-                break Some(iter);
+            iter += 1;
+
+            if self.status.iter().all(|&s| s == 0) || iter >= max_iterations.get() {
+                break;
             }
-
-            iter += 1
-        };
-
-        if last_iteration.is_none() {
-            panic!("Interior point method failed to converged all scenarios.")
         }
 
-        // println!("Finished after iterations: {}", last_iteration);
+        self.buffers.iterations_buffer.read(&mut self.iterations).enq()?;
+        for ((lp_status, &kernel_status), &iterations) in
+            self.lp_status.iter_mut().zip(&self.status).zip(&self.iterations)
+        {
+            *lp_status = LpStatus {
+                iterations,
+                converged: kernel_status == 0,
+            };
+        }
+
         self.buffers.path_buffers.x.read(&mut self.solution).enq()?;
         queue.finish()?;
 
-        Ok(self.solution.as_slice())
+        Ok(ClSolution {
+            x: self.solution.as_slice(),
+            status: self.lp_status.as_slice(),
+        })
     }
 }
 

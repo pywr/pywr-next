@@ -30,6 +30,11 @@ impl<S> ModelState<S> {
         &mut self.state
     }
 
+    /// The solver, or solvers, the model was set up with.
+    pub fn solvers(&self) -> &S {
+        &self.solvers
+    }
+
     pub fn recorder_state(&self) -> &Vec<Option<Box<dyn RecorderInternalState>>> {
         &self.recorder_state
     }
