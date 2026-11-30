@@ -310,7 +310,7 @@ impl MetricSetBuilder {
                         let output_name = unresolved.to_string();
                         let source = MetricSource::CoreNode {
                             node: node_name.to_string(),
-                            sub_name: sub_name.map(ToString::to_string),
+                            sub_name: sub_name.to_string(),
                             node_type: node.node_type().to_string(),
                         };
 
@@ -436,7 +436,7 @@ mod tests {
             network.metric_sets()[0].metrics()[2].source(),
             &MetricSource::CoreNode {
                 node: "res".to_string(),
-                sub_name: Some("spill".to_string()),
+                sub_name: "spill".to_string(),
                 node_type: "Link".to_string(),
             }
         );

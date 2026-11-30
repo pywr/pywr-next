@@ -281,7 +281,7 @@ def test_metric_sources_round_trip_and_label():
     sources = [
         (NodeSource("demand", "Output"), "demand"),
         (CoreNodeSource("res", "Link", sub_name="spill"), "res[spill]"),
-        (CoreNodeSource("res", "Storage"), "res"),
+        (CoreNodeSource("res", "Storage", sub_name="storage"), "res[storage]"),
         (EdgeSource("a", "b", from_slot="x"), "a[x]->b"),
         (ParameterSource("control", "Constant", parent="res"), "res.control"),
     ]
@@ -292,12 +292,13 @@ def test_metric_sources_round_trip_and_label():
     # The Rust writer emits every field, with null for an unset optional one.
     assert metric_source_from_dict(
         {
-            "type": "CoreNode",
-            "node": "res",
-            "sub_name": None,
-            "node_type": "Storage",
+            "type": "Edge",
+            "from_node": "a",
+            "from_slot": None,
+            "to_node": "b",
+            "to_slot": None,
         }
-    ) == CoreNodeSource("res", "Storage")
+    ) == EdgeSource("a", "b")
     assert EdgeSource("a", "b").to_dict() == {
         "type": "Edge",
         "from_node": "a",

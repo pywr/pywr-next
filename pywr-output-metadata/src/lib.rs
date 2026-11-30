@@ -67,11 +67,12 @@ pub enum MetricSource {
     /// A virtual node of the schema.
     VirtualNode { name: String, node_type: String },
     /// A node of the solver's network, built by the schema node `node`. Its `sub_name`
-    /// distinguishes it from the other core nodes that node builds; these names are internal and
-    /// may change between versions.
+    /// distinguishes it from the other core nodes that node builds: the core node type for the
+    /// main one (e.g. `storage`) and the part's name for the others (e.g. `spill`). These names
+    /// are internal and may change between versions.
     CoreNode {
         node: String,
-        sub_name: Option<String>,
+        sub_name: String,
         node_type: String,
     },
     /// An edge between two nodes, with the slots it connects, if any.
@@ -141,7 +142,7 @@ impl MetricSource {
             | Self::Table { name }
             | Self::TimeSeries { name }
             | Self::InterNetworkTransfer { name } => name.clone(),
-            Self::CoreNode { node, sub_name, .. } => with_slot(node, sub_name),
+            Self::CoreNode { node, sub_name, .. } => format!("{node}[{sub_name}]"),
             Self::Edge {
                 from_node,
                 from_slot,
@@ -216,7 +217,7 @@ mod tests {
             metric_set: "outputs".to_string(),
             source: MetricSource::CoreNode {
                 node: "res".to_string(),
-                sub_name: Some("spill".to_string()),
+                sub_name: "spill".to_string(),
                 node_type: "Link".to_string(),
             },
             attribute: "Inflow".to_string(),
@@ -256,10 +257,10 @@ mod tests {
 
         let core = MetricSource::CoreNode {
             node: "res".to_string(),
-            sub_name: None,
+            sub_name: "storage".to_string(),
             node_type: "Storage".to_string(),
         };
-        assert_eq!(core.label(), "res");
+        assert_eq!(core.label(), "res[storage]");
     }
 
     #[test]
