@@ -46,14 +46,13 @@ macro_rules! model_tests {
 
 // Each model lists the solvers that lack a feature it requires, then the solvers to skip.
 //
-// The interior point solvers are skipped for `agg-storage1`, `agg-storage2`, `agg-storage3`,
-// `deficit-agg2` and `reservoir-failure-levels1`. They run these models, but their results
-// differ from the expected values by more than the 1e-6 allowed: by about 1e-6 for most, 1e-5
-// for `deficit-agg2` and 6e-4 for `agg-storage3`.
+// The OpenCL solver is skipped for `agg-storage1`, `agg-storage2`, `agg-storage3`, `deficit-agg2`
+// and `reservoir-failure-levels1`. Its results differ from the expected values by more than the
+// 1e-6 allowed: by about 1e-6 for most, 1e-5 for `deficit-agg2` and 6e-4 for `agg-storage3`.
 model_tests! {
-    test_agg_storage1: ("agg-storage1.json", vec![("agg-storage1-expected.csv", ResultsShape::Long)], vec![], vec!["ipm-simd", "ipm-ocl-f64"]),
-    test_agg_storage2: ("agg-storage2.json", vec![("agg-storage2-expected.csv", ResultsShape::Long)], vec![], vec!["ipm-simd", "ipm-ocl-f64"]),
-    test_agg_storage3: ("agg-storage3.json", vec![("agg-storage3-expected.csv", ResultsShape::Long)], vec![], vec!["ipm-simd", "ipm-ocl-f64"]),
+    test_agg_storage1: ("agg-storage1.json", vec![("agg-storage1-expected.csv", ResultsShape::Long)], vec![], vec!["ipm-ocl-f64"]),
+    test_agg_storage2: ("agg-storage2.json", vec![("agg-storage2-expected.csv", ResultsShape::Long)], vec![], vec!["ipm-ocl-f64"]),
+    test_agg_storage3: ("agg-storage3.json", vec![("agg-storage3-expected.csv", ResultsShape::Long)], vec![], vec!["ipm-ocl-f64"]),
     test_simple1: ("simple1.json", vec![], vec![], vec![]),
     test_csv1: ("csv1.json", vec![("csv1-outputs-long.csv", ResultsShape::Long), ("csv1-outputs-wide.csv", ResultsShape::Wide)], vec![], vec![]),
     test_csv2: ("csv2.json", vec![("csv2-outputs-long.csv", ResultsShape::Long), ("csv2-outputs-wide.csv", ResultsShape::Wide)], vec![], vec![]),
@@ -63,7 +62,7 @@ model_tests! {
     test_virtual_node_attributes1: ("virtual-node-attributes1.json", vec![("virtual-node-attributes1-expected.csv", ResultsShape::Long)], vec!["ipm-simd", "ipm-ocl-f64"], vec![]),
     test_virtual_node_attribute_order1: ("virtual-node-attribute-order1.json", vec![("virtual-node-attribute-order1-expected.csv", ResultsShape::Long)], vec!["ipm-simd", "ipm-ocl-f64"], vec![]),
     test_deficit_agg1: ("deficit-agg1.json", vec![("deficit-agg1-expected.csv", ResultsShape::Long)], vec![], vec![]),
-    test_deficit_agg2: ("deficit-agg2.json", vec![("deficit-agg2-expected.csv", ResultsShape::Long)], vec![], vec!["ipm-simd", "ipm-ocl-f64"]),
+    test_deficit_agg2: ("deficit-agg2.json", vec![("deficit-agg2-expected.csv", ResultsShape::Long)], vec![], vec!["ipm-ocl-f64"]),
     test_deficit_agg3: ("deficit-agg3.json", vec![("deficit-agg3-expected.csv", ResultsShape::Long)], vec![], vec![]),
     test_demand_attributes1: ("demand-attributes1.json", vec![("demand-attributes1-expected.csv", ResultsShape::Long)], vec!["ipm-simd", "ipm-ocl-f64"], vec![]),
     test_flow_agg1: ("flow-agg1.json", vec![("flow-agg1-expected.csv", ResultsShape::Long)], vec![], vec![]),
@@ -128,7 +127,7 @@ model_tests! {
     test_member_components1: ("member-components1.json", vec![], vec!["ipm-simd", "ipm-ocl-f64"], vec![]),
     test_abstraction1: ("abstraction1.json", vec![("abstraction1-expected.csv", ResultsShape::Long)], vec!["ipm-simd", "ipm-ocl-f64"], vec![]),
     test_abstraction2: ("abstraction2.json", vec![("abstraction2-expected.csv", ResultsShape::Long)], vec!["ipm-simd", "ipm-ocl-f64"], vec![]),
-    test_reservoir_failure_levels1: ("reservoir-failure-levels1.json", vec![("reservoir-failure-levels1-expected.csv", ResultsShape::Long)], vec![], vec!["ipm-simd", "ipm-ocl-f64"]),
+    test_reservoir_failure_levels1: ("reservoir-failure-levels1.json", vec![("reservoir-failure-levels1-expected.csv", ResultsShape::Long)], vec![], vec!["ipm-ocl-f64"]),
     test_daily_profile1: ("daily-profile1.json", vec![("daily-profile1-expected.csv", ResultsShape::Long)], vec![], vec![]),
     test_turbine1: ("turbine1.json", vec![("turbine1-expected.csv", ResultsShape::Long)], vec![], vec![]),
     test_hydropower1: ("hydropower1.json", vec![("hydropower1-expected.csv", ResultsShape::Long)], vec![], vec![]),

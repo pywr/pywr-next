@@ -2034,6 +2034,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hdf5-metno",
  "highs-sys",
+ "ipm-common",
  "ipm-ocl",
  "ipm-simd",
  "jiff 0.2.46",

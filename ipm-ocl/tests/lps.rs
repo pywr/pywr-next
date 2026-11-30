@@ -42,6 +42,10 @@ fn fixtures_match_reference_objective() {
     for batch in &fixtures {
         let num_lps = batch.num_lps();
         assert_eq!(batch.reference_objective.len(), num_lps);
+        // This kernel does not have ranged rows, so the programs must be `<=` and `=` rows only.
+        let form = batch
+            .inequality_form()
+            .expect("The fixture has rows this kernel cannot take.");
 
         let mut solver = PathFollowingDirectClSolver::<f64>::from_data(
             &queue,
@@ -51,12 +55,12 @@ fn fixtures_match_reference_objective() {
             batch.row_offsets.clone(),
             batch.col_indices.clone(),
             batch.values.clone(),
-            batch.num_inequality_constraints as u32,
+            form.num_inequality_constraints as u32,
             num_lps as u32,
         )
         .expect("Failed to create the OpenCL solver.");
 
-        let b = interleave(&batch.b, batch.num_rows);
+        let b = interleave(&form.b, batch.num_rows);
         let c = interleave(&batch.c, batch.num_cols);
         let solution = solver
             .solve(&queue, &b, &c, MAX_ITERATIONS)
@@ -64,7 +68,7 @@ fn fixtures_match_reference_objective() {
 
         for lp in 0..num_lps {
             assert!(
-                solution.status[lp].converged,
+                solution.status[lp].converged(),
                 "{}: program {lp} did not converge",
                 batch.name
             );

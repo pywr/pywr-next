@@ -1,36 +1,46 @@
-//! Tests of the SIMD interior point kernel on linear programs with known answers.
+//! Tests of the interior point kernel on linear programs with known answers.
 //!
-//! The kernel solves `maximise c.x` subject to `Ax <= b` for the first rows, `Ax = b` for the
-//! rest, and `x >= 0`.
-//!
-//! The ignored tests state what the kernel should do in cases it does not yet handle. Run them
-//! with `cargo test -p ipm-simd --test lps -- --ignored`.
-use ipm_simd::{LpBatch, LpStatus, PathFollowingDirectSimdSolver, Tolerances};
+//! The kernel solves `maximise c.x` subject to `l <= Ax <= u` and `x >= 0`. Every test is run
+//! with one program at a time and with four at a time, which must agree.
+use ipm_simd::{Lanes, LpBatch, LpOutcome, LpStatus, PathFollowingDirectSolver, Tolerances};
 use std::num::NonZeroUsize;
 use std::path::Path;
 use wide::f64x4;
 
 const MAX_ITERATIONS: NonZeroUsize = NonZeroUsize::new(200).unwrap();
+const INF: f64 = f64::INFINITY;
 
-/// A linear program given by its dense rows; the inequality rows come first.
+/// A linear program given by its dense rows.
 struct Lp {
-    inequality: Vec<Vec<f64>>,
-    equality: Vec<Vec<f64>>,
+    rows: Vec<Vec<f64>>,
     c: Vec<f64>,
 }
 
-impl Lp {
-    fn num_cols(&self) -> usize {
-        self.c.len()
-    }
+/// The bounds of every row of one program.
+#[derive(Clone)]
+struct Bounds {
+    lower: Vec<f64>,
+    upper: Vec<f64>,
+}
 
-    fn solver(&self) -> PathFollowingDirectSimdSolver {
+impl Bounds {
+    /// Bounds from a `(lower, upper)` pair for each row.
+    fn new(bounds: &[(f64, f64)]) -> Self {
+        Self {
+            lower: bounds.iter().map(|b| b.0).collect(),
+            upper: bounds.iter().map(|b| b.1).collect(),
+        }
+    }
+}
+
+impl Lp {
+    fn solver<T: Lanes>(&self) -> PathFollowingDirectSolver<T> {
         let mut row_offsets = vec![0];
         let mut col_indices = Vec::new();
         let mut values = Vec::new();
 
-        for row in self.inequality.iter().chain(&self.equality) {
-            assert_eq!(row.len(), self.num_cols());
+        for row in &self.rows {
+            assert_eq!(row.len(), self.c.len());
             for (col, &value) in row.iter().enumerate() {
                 if value != 0.0 {
                     col_indices.push(col);
@@ -40,36 +50,57 @@ impl Lp {
             row_offsets.push(col_indices.len());
         }
 
-        PathFollowingDirectSimdSolver::from_data(
-            self.inequality.len() + self.equality.len(),
-            self.num_cols(),
-            row_offsets,
-            col_indices,
-            values,
-            self.inequality.len(),
-        )
+        PathFollowingDirectSolver::from_data(self.rows.len(), self.c.len(), row_offsets, col_indices, values)
     }
 
-    /// Solve the program with a different right-hand side in each lane.
-    fn solve(&self, b: [&[f64]; 4]) -> ([Vec<f64>; 4], [LpStatus; 4]) {
-        let num_rows = self.inequality.len() + self.equality.len();
-        let b: Vec<f64x4> = (0..num_rows)
-            .map(|row| f64x4::from([b[0][row], b[1][row], b[2][row], b[3][row]]))
+    /// Solve the program with the bounds `bounds[lane]` in each lane of `T`.
+    fn solve_lanes<T: Lanes>(&self, bounds: &[Bounds]) -> Vec<(Vec<f64>, LpStatus)> {
+        assert_eq!(bounds.len(), T::LANES);
+        let lower: Vec<T> = (0..self.rows.len())
+            .map(|row| T::from_fn(|lane| bounds[lane].lower[row]))
             .collect();
-        let c: Vec<f64x4> = self.c.iter().map(|&v| f64x4::splat(v)).collect();
+        let upper: Vec<T> = (0..self.rows.len())
+            .map(|row| T::from_fn(|lane| bounds[lane].upper[row]))
+            .collect();
+        let c: Vec<T> = self.c.iter().map(|&v| T::splat(v)).collect();
 
-        let mut solver = self.solver();
-        let solution = solver.solve(&b, &c, &Tolerances::default(), MAX_ITERATIONS);
+        let mut solver = self.solver::<T>();
+        let solution = solver.solve(&lower, &upper, &c, &Tolerances::default(), MAX_ITERATIONS);
 
-        let x = std::array::from_fn(|lane| solution.x.iter().map(|v| v.as_array()[lane]).collect());
-        (x, solution.status)
+        (0..T::LANES)
+            .map(|lane| {
+                let x = solution.x.iter().map(|v| v.lane(lane)).collect();
+                (x, solution.status[lane])
+            })
+            .collect()
     }
 
-    /// Solve the program with the same right-hand side in every lane.
-    fn solve_one(&self, b: &[f64]) -> (Vec<f64>, LpStatus) {
-        let (x, status) = self.solve([b, b, b, b]);
-        let [x0, ..] = x;
-        (x0, status[0])
+    /// Solve the program for each of four sets of bounds.
+    ///
+    /// They are solved one at a time and all together. The two must take the same number of
+    /// iterations and agree on the solution; the result of solving them together is returned.
+    fn solve4(&self, bounds: [&Bounds; 4]) -> Vec<(Vec<f64>, LpStatus)> {
+        let bounds: Vec<Bounds> = bounds.into_iter().cloned().collect();
+        let together = self.solve_lanes::<f64x4>(&bounds);
+
+        for (lane, (x, status)) in together.iter().enumerate() {
+            let (scalar_x, scalar_status) = self.solve_lanes::<f64>(&bounds[lane..=lane]).remove(0);
+            assert_eq!(*status, scalar_status, "lane {lane} differs from the scalar solve");
+            for (a, b) in x.iter().zip(&scalar_x) {
+                // A program that is not solved may end with values that are not finite.
+                if !(a.is_nan() && b.is_nan()) {
+                    assert_close(*a, *b, 1e-9 * b.abs().max(1.0));
+                }
+            }
+        }
+
+        together
+    }
+
+    /// Solve the program for one set of bounds.
+    fn solve(&self, bounds: &[(f64, f64)]) -> (Vec<f64>, LpStatus) {
+        let bounds = Bounds::new(bounds);
+        self.solve4([&bounds, &bounds, &bounds, &bounds]).remove(0)
     }
 
     fn objective(&self, x: &[f64]) -> f64 {
@@ -84,11 +115,10 @@ fn assert_close(actual: f64, expected: f64, tolerance: f64) {
     );
 }
 
-/// Two columns with their own upper bounds and a shared one.
+/// Two columns with a row each and a row for their sum.
 fn two_column_lp(c: [f64; 2]) -> Lp {
     Lp {
-        inequality: vec![vec![1.0, 0.0], vec![0.0, 1.0], vec![1.0, 1.0]],
-        equality: vec![],
+        rows: vec![vec![1.0, 0.0], vec![0.0, 1.0], vec![1.0, 1.0]],
         c: c.to_vec(),
     }
 }
@@ -96,46 +126,222 @@ fn two_column_lp(c: [f64; 2]) -> Lp {
 #[test]
 fn unique_optimum_at_a_vertex() {
     let lp = two_column_lp([2.0, 1.0]);
-    let (x, status) = lp.solve_one(&[4.0, 3.0, 5.0]);
+    let (x, status) = lp.solve(&[(-INF, 4.0), (-INF, 3.0), (-INF, 5.0)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 4.0, 1e-6);
     assert_close(x[1], 1.0, 1e-6);
     assert_close(lp.objective(&x), 9.0, 1e-6);
+}
+
+/// The start is scaled to the data, so bounds and costs far from one are solved as well.
+#[test]
+fn bounds_and_costs_far_from_one() {
+    let lp = two_column_lp([2000.0, 1000.0]);
+    let (x, status) = lp.solve(&[(-INF, 4e5), (-INF, 3e5), (-INF, 5e5)]);
+    assert!(status.converged());
+    assert_close(x[0], 4e5, 1e-6 * 4e5);
+    assert_close(x[1], 1e5, 1e-6 * 4e5);
+
+    let lp = two_column_lp([2e-3, 1e-3]);
+    let (x, status) = lp.solve(&[(-INF, 4e-3), (-INF, 3e-3), (-INF, 5e-3)]);
+    assert!(status.converged());
+    assert_close(x[0], 4e-3, 1e-8);
+    assert_close(x[1], 1e-3, 1e-8);
 }
 
 /// Each lane holds its own program, and the lanes do not all converge at the same iteration.
 #[test]
 fn lanes_are_solved_independently() {
     let lp = two_column_lp([2.0, 1.0]);
-    let (x, status) = lp.solve([
-        &[4.0, 3.0, 5.0],
-        &[1.0, 1.0, 5.0],
-        &[400.0, 300.0, 450.0],
-        &[2.0, 3.0, 4.0],
+    let upper = |u: [f64; 3]| Bounds::new(&[(-INF, u[0]), (-INF, u[1]), (-INF, u[2])]);
+    let solutions = lp.solve4([
+        &upper([4.0, 3.0, 5.0]),
+        &upper([1.0, 1.0, 5.0]),
+        &upper([400.0, 300.0, 450.0]),
+        &upper([2.0, 3.0, 4.0]),
     ]);
 
     let expected = [[4.0, 1.0], [1.0, 1.0], [400.0, 50.0], [2.0, 2.0]];
-    for lane in 0..4 {
-        assert!(status[lane].converged, "lane {lane} did not converge");
-        assert_close(x[lane][0], expected[lane][0], 1e-5);
-        assert_close(x[lane][1], expected[lane][1], 1e-5);
+    for (lane, (x, status)) in solutions.iter().enumerate() {
+        assert!(status.converged(), "lane {lane} did not converge");
+        assert_close(x[0], expected[lane][0], 1e-5);
+        assert_close(x[1], expected[lane][1], 1e-5);
     }
+    let iterations: Vec<_> = solutions.iter().map(|(_, status)| status.iterations).collect();
+    assert!(iterations.iter().any(|&i| i != iterations[0]));
 }
 
 /// An equality row, as a mass balance at a link node: flow in equals flow out.
 #[test]
 fn equality_row() {
     let lp = Lp {
-        inequality: vec![vec![1.0, 0.0], vec![0.0, 1.0]],
-        equality: vec![vec![1.0, -1.0]],
+        rows: vec![vec![1.0, 0.0], vec![0.0, 1.0], vec![1.0, -1.0]],
         c: vec![0.0, 1.0],
     };
-    let (x, status) = lp.solve_one(&[5.0, 8.0, 0.0]);
+    let (x, status) = lp.solve(&[(-INF, 5.0), (-INF, 8.0), (0.0, 0.0)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 5.0, 1e-6);
     assert_close(x[1], 5.0, 1e-6);
+}
+
+/// A row with a lower bound only, as a minimum flow. The objective pushes the column down.
+#[test]
+fn lower_bound_row() {
+    let lp = two_column_lp([-1.0, 1.0]);
+    let (x, status) = lp.solve(&[(2.0, INF), (-INF, 3.0), (-INF, 10.0)]);
+
+    assert!(status.converged());
+    assert_close(x[0], 2.0, 1e-6);
+    assert_close(x[1], 3.0, 1e-6);
+}
+
+/// A row with both bounds, where the objective decides which of them is reached.
+#[test]
+fn ranged_row() {
+    let bounds = [(1.0, 4.0), (-INF, 3.0), (-INF, 10.0)];
+
+    // Pushed up to the upper bound.
+    let (x, status) = two_column_lp([1.0, 1.0]).solve(&bounds);
+    assert!(status.converged());
+    assert_close(x[0], 4.0, 1e-6);
+    assert_close(x[1], 3.0, 1e-6);
+
+    // Pushed down to the lower bound.
+    let (x, status) = two_column_lp([-1.0, 1.0]).solve(&bounds);
+    assert!(status.converged());
+    assert_close(x[0], 1.0, 1e-6);
+    assert_close(x[1], 3.0, 1e-6);
+}
+
+/// A row with both bounds that is narrower than the value the slacks start from, and one that
+/// is very narrow, as a storage node that is almost full.
+#[test]
+fn narrow_ranged_row() {
+    let lp = two_column_lp([1.0, 1.0]);
+
+    let (x, status) = lp.solve(&[(2.0, 2.5), (-INF, 3.0), (-INF, 10.0)]);
+    assert!(status.converged());
+    assert_close(x[0], 2.5, 1e-6);
+
+    let (x, status) = lp.solve(&[(2.0, 2.0 + 1e-7), (-INF, 3.0), (-INF, 10.0)]);
+    assert!(status.converged());
+    assert_close(x[0], 2.0, 1e-6);
+}
+
+/// A ranged row on the difference of two columns, as the change in volume of a storage node:
+/// inflow less outflow is between what can be released and what can be stored.
+#[test]
+fn ranged_row_on_a_difference() {
+    let lp = Lp {
+        rows: vec![vec![1.0, -1.0], vec![1.0, 0.0], vec![0.0, 1.0]],
+        c: vec![-1.0, 10.0],
+    };
+    // No more than 6 can be released, so the outflow of 20 that is wanted needs an inflow.
+    let (x, status) = lp.solve(&[(-6.0, 4.0), (-INF, 30.0), (-INF, 20.0)]);
+
+    assert!(status.converged());
+    assert_close(x[0], 14.0, 1e-5);
+    assert_close(x[1], 20.0, 1e-5);
+}
+
+/// A storage node with one outflow: the release is limited by the volume in the node.
+fn storage_release_lp() -> Lp {
+    Lp {
+        rows: vec![vec![1.0], vec![-1.0]],
+        c: vec![10.0],
+    }
+}
+
+/// A full storage node can release but cannot store.
+#[test]
+fn storage_full() {
+    let (x, status) = storage_release_lp().solve(&[(-INF, 10.0), (-100.0, 0.0)]);
+
+    assert!(status.converged());
+    assert_close(x[0], 10.0, 1e-6);
+}
+
+/// A part-full storage node whose volume, not the demand, limits the release.
+#[test]
+fn storage_nearly_empty() {
+    let (x, status) = storage_release_lp().solve(&[(-INF, 10.0), (-4.0, 96.0)]);
+
+    assert!(status.converged());
+    assert_close(x[0], 4.0, 1e-6);
+}
+
+/// The volume in the node and the demand limit the release at almost the same value.
+#[test]
+fn storage_limit_beside_demand_limit() {
+    let (x, status) = storage_release_lp().solve(&[(-INF, 10.0), (-10.000000029325667, 89.99999997067434)]);
+
+    assert!(status.converged());
+    assert_close(x[0], 10.0, 1e-6);
+}
+
+/// An empty storage node can release nothing, so the only feasible point is on a bound of
+/// the row and of the column at once.
+#[test]
+fn storage_empty() {
+    let (x, status) = storage_release_lp().solve(&[(-INF, 10.0), (-0.0, 100.0)]);
+
+    assert!(status.converged());
+    assert_close(x[0], 0.0, 1e-6);
+}
+
+/// A storage node whose volume has drifted below zero by rounding error, so it must release no
+/// more than a tiny negative amount. The program is infeasible by much less than the tolerance,
+/// and should be solved as if the node were empty.
+#[test]
+fn storage_slightly_below_empty() {
+    let (x, status) = storage_release_lp().solve(&[(-INF, 10.0), (1.1312906167404435e-10, 100.00000000011313)]);
+
+    assert!(status.converged());
+    assert_close(x[0], 0.0, 1e-6);
+}
+
+/// A row with neither bound does not constrain the program.
+#[test]
+fn free_row() {
+    let lp = two_column_lp([2.0, 1.0]);
+    let (x, status) = lp.solve(&[(-INF, 4.0), (-INF, 3.0), (-INF, INF)]);
+
+    assert!(status.converged());
+    assert_close(x[0], 4.0, 1e-6);
+    assert_close(x[1], 3.0, 1e-6);
+}
+
+/// A bound of the magnitude solvers use for "no bound" is treated as none.
+#[test]
+fn large_bounds_are_infinite() {
+    let lp = two_column_lp([2.0, 1.0]);
+    let (x, status) = lp.solve(&[(-f64::MAX, 4.0), (-1e30, 3.0), (-1e20, f64::MAX)]);
+
+    assert!(status.converged());
+    assert_close(x[0], 4.0, 1e-6);
+    assert_close(x[1], 3.0, 1e-6);
+}
+
+/// The same row is a different kind in each lane.
+#[test]
+fn row_kind_differs_between_lanes() {
+    let lp = two_column_lp([2.0, 1.0]);
+    let with_sum = |sum: (f64, f64)| Bounds::new(&[(-INF, 4.0), (-INF, 3.0), sum]);
+    let solutions = lp.solve4([
+        &with_sum((-INF, 5.0)),
+        &with_sum((5.0, 5.0)),
+        &with_sum((-INF, INF)),
+        &with_sum((1.0, 6.0)),
+    ]);
+
+    let expected = [[4.0, 1.0], [4.0, 1.0], [4.0, 3.0], [4.0, 2.0]];
+    for (lane, (x, status)) in solutions.iter().enumerate() {
+        assert!(status.converged(), "lane {lane} did not converge");
+        assert_close(x[0], expected[lane][0], 1e-5);
+        assert_close(x[1], expected[lane][1], 1e-5);
+    }
 }
 
 /// Every point on an edge of the feasible region is optimal. The solution need not be a
@@ -143,9 +349,9 @@ fn equality_row() {
 #[test]
 fn many_optimal_solutions() {
     let lp = two_column_lp([1.0, 1.0]);
-    let (x, status) = lp.solve_one(&[4.0, 4.0, 5.0]);
+    let (x, status) = lp.solve(&[(-INF, 4.0), (-INF, 4.0), (-INF, 5.0)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(lp.objective(&x), 5.0, 1e-6);
     assert!(x[0] <= 4.0 + 1e-6 && x[1] <= 4.0 + 1e-6);
     assert!(x[0] >= -1e-6 && x[1] >= -1e-6);
@@ -155,70 +361,183 @@ fn many_optimal_solutions() {
 #[test]
 fn zero_upper_bound() {
     let lp = two_column_lp([2.0, 1.0]);
-    let (x, status) = lp.solve_one(&[0.0, 0.0, 5.0]);
+    let (x, status) = lp.solve(&[(-INF, 0.0), (-INF, 0.0), (-INF, 5.0)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 0.0, 1e-6);
     assert_close(x[1], 0.0, 1e-6);
 }
 
 /// One column is held at zero by its bound while the other is free to reach its own.
-///
-/// The stopping test is relative to the size of the dual variables, which start large, so it
-/// can pass before the solution is accurate.
 #[test]
-#[ignore = "the solve stops early: the second column is 2e-4 short of its bound"]
 fn zero_bound_beside_an_active_bound() {
     let lp = two_column_lp([2.0, 1.0]);
-    let (x, status) = lp.solve_one(&[0.0, 3.0, 5.0]);
+    let (x, status) = lp.solve(&[(-INF, 0.0), (-INF, 3.0), (-INF, 5.0)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 0.0, 1e-6);
     assert_close(x[1], 3.0, 1e-6);
 }
 
 /// The same equality row given twice makes the normal matrix singular.
 #[test]
-#[ignore = "the normal matrix is singular and the solve panics with NaN"]
 fn repeated_equality_row() {
     let lp = Lp {
-        inequality: vec![vec![1.0, 0.0], vec![0.0, 1.0]],
-        equality: vec![vec![1.0, -1.0], vec![1.0, -1.0]],
+        rows: vec![vec![1.0, 0.0], vec![0.0, 1.0], vec![1.0, -1.0], vec![1.0, -1.0]],
         c: vec![0.0, 1.0],
     };
-    let (x, status) = lp.solve_one(&[5.0, 8.0, 0.0, 0.0]);
+    let (x, status) = lp.solve(&[(-INF, 5.0), (-INF, 8.0), (0.0, 0.0), (0.0, 0.0)]);
 
-    assert!(status.converged);
+    assert!(status.converged());
     assert_close(x[0], 5.0, 1e-6);
     assert_close(x[1], 5.0, 1e-6);
 }
 
+/// Two columns that carry flow each way between two storage nodes, with opposite costs.
+///
+/// Only their difference matters, so adding the same amount to both changes neither the rows
+/// nor the objective, and the set of optimal solutions is unbounded.
+#[test]
+fn opposing_columns_between_storage_nodes() {
+    let lp = Lp {
+        rows: vec![
+            // The release from the second node is limited by a demand.
+            vec![0.0, 0.0, 1.0],
+            // The net inflow to the first node, which can release 3.
+            vec![-1.0, 1.0, 0.0],
+            // The net inflow to the second node, which can release 4.
+            vec![1.0, -1.0, -1.0],
+        ],
+        c: vec![0.05, -0.05, 10.0],
+    };
+    let (x, status) = lp.solve(&[(-INF, 10.0), (-3.0, 7.0), (-4.0, 6.0)]);
+
+    assert!(status.converged());
+    assert_close(x[0] - x[1], 3.0, 1e-6);
+    assert_close(x[2], 7.0, 1e-6);
+    assert_close(lp.objective(&x), 70.15, 1e-6);
+}
+
 /// No point satisfies `x0 <= -1` with `x0 >= 0`.
 #[test]
-#[ignore = "the solve panics with NaN instead of reporting the program did not converge"]
 fn infeasible() {
     let lp = two_column_lp([2.0, 1.0]);
-    let (_, status) = lp.solve_one(&[-1.0, 3.0, 5.0]);
+    let (_, status) = lp.solve(&[(-INF, -1.0), (-INF, 3.0), (-INF, 5.0)]);
 
-    assert!(!status.converged);
-    assert_eq!(status.iterations as usize, MAX_ITERATIONS.get());
+    assert_eq!(status.outcome, LpOutcome::PrimalInfeasible);
+}
+
+/// No point satisfies a minimum flow above a maximum on the same column.
+#[test]
+fn infeasible_lower_bound_above_upper_bound() {
+    let lp = Lp {
+        rows: vec![vec![1.0, 0.0], vec![1.0, 1.0]],
+        c: vec![1.0, 1.0],
+    };
+    let (_, status) = lp.solve(&[(5.0, INF), (-INF, 3.0)]);
+
+    assert_eq!(status.outcome, LpOutcome::PrimalInfeasible);
 }
 
 /// Nothing limits the second column, so the objective can grow without bound.
 #[test]
-#[ignore = "the solve panics with NaN instead of reporting the program did not converge"]
 fn unbounded() {
     let lp = Lp {
-        inequality: vec![vec![1.0, 0.0]],
-        equality: vec![],
+        rows: vec![vec![1.0, 0.0]],
         c: vec![1.0, 1.0],
     };
-    let (_, status) = lp.solve_one(&[4.0]);
+    let (_, status) = lp.solve(&[(-INF, 4.0)]);
 
-    assert!(!status.converged);
+    assert_eq!(status.outcome, LpOutcome::DualInfeasible);
 }
 
-/// The programs captured from the random benchmark models reach the objective Clp found.
+/// An infeasible program in one lane does not stop the others reaching their solutions.
+#[test]
+fn infeasible_lane_beside_feasible_lanes() {
+    let lp = two_column_lp([2.0, 1.0]);
+    let feasible = Bounds::new(&[(-INF, 4.0), (-INF, 3.0), (-INF, 5.0)]);
+    let infeasible = Bounds::new(&[(-INF, -1.0), (-INF, 3.0), (-INF, 5.0)]);
+    let solutions = lp.solve4([&feasible, &infeasible, &feasible, &feasible]);
+
+    assert_eq!(solutions[1].1.outcome, LpOutcome::PrimalInfeasible);
+    for lane in [0, 2, 3] {
+        let (x, status) = &solutions[lane];
+        assert!(status.converged(), "lane {lane} did not converge");
+        assert_close(x[0], 4.0, 1e-6);
+        assert_close(x[1], 1.0, 1e-6);
+    }
+}
+
+/// Solve every program of a batch `T::LANES` at a time, and return the objective and status
+/// of each.
+fn solve_batch<T: Lanes>(batch: &LpBatch) -> Vec<(f64, LpStatus)> {
+    let mut solver = PathFollowingDirectSolver::<T>::from_data(
+        batch.num_rows,
+        batch.num_cols,
+        batch.row_offsets.clone(),
+        batch.col_indices.clone(),
+        batch.values.clone(),
+    );
+    let lower: Vec<_> = (0..batch.num_lps()).map(|lp| batch.lower(lp)).collect();
+    let upper: Vec<_> = (0..batch.num_lps()).map(|lp| batch.upper(lp)).collect();
+    let mut results = Vec::with_capacity(batch.num_lps());
+
+    for lps in (0..batch.num_lps()).collect::<Vec<_>>().chunks(T::LANES) {
+        // A final group with too few programs repeats its last one.
+        let lane_lp = |lane: usize| lps[lane.min(lps.len() - 1)];
+        let pack = |vectors: &[Vec<f64>], len: usize| -> Vec<T> {
+            (0..len).map(|i| T::from_fn(|lane| vectors[lane_lp(lane)][i])).collect()
+        };
+        let solution = solver.solve(
+            &pack(&lower, batch.num_rows),
+            &pack(&upper, batch.num_rows),
+            &pack(&batch.c, batch.num_cols),
+            &Tolerances::default(),
+            MAX_ITERATIONS,
+        );
+
+        for (lane, &lp) in lps.iter().enumerate() {
+            let objective = solution.x.iter().zip(&batch.c[lp]).map(|(x, c)| x.lane(lane) * c).sum();
+            results.push((objective, solution.status[lane]));
+        }
+    }
+
+    results
+}
+
+/// A program from a random benchmark model where Mehrotra's corrected steps become very short
+/// once the gap is small, and the solve stalls unless it falls back to a more centred direction.
+#[test]
+fn short_steps_near_solution() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/short-steps-near-solution.json");
+    let batch = LpBatch::read_json(&path).expect("Failed to read the linear program.");
+
+    let simd = solve_batch::<f64x4>(&batch);
+    let scalar = solve_batch::<f64>(&batch);
+
+    assert!(simd[0].1.converged());
+    assert_eq!(simd[0].1, scalar[0].1);
+    assert_close(simd[0].0, scalar[0].0, 1e-6 * scalar[0].0.abs());
+}
+
+/// A program from a random benchmark model where a bound on one flow is active beside the
+/// mass balance it feeds. The pivots of those rows are small and badly rounded near the
+/// solution, and treating them as lost stops this program converging.
+#[test]
+fn active_bound_beside_mass_balance() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/active-bound-beside-mass-balance.json");
+    let batch = LpBatch::read_json(&path).expect("Failed to read the linear program.");
+
+    let simd = solve_batch::<f64x4>(&batch);
+    let scalar = solve_batch::<f64>(&batch);
+
+    assert!(simd[0].1.converged());
+    assert_eq!(simd[0].1, scalar[0].1);
+    assert_close(simd[0].0, scalar[0].0, 1e-6 * scalar[0].0.abs());
+}
+
+/// The programs captured from the random benchmark models reach the objective Clp found, and
+/// take the same number of iterations whether solved one or four at a time.
 #[test]
 fn fixtures_match_reference_objective() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ipm-common/fixtures");
@@ -228,48 +547,20 @@ fn fixtures_match_reference_objective() {
     for batch in &fixtures {
         assert_eq!(batch.reference_objective.len(), batch.num_lps());
 
-        let mut solver = PathFollowingDirectSimdSolver::from_data(
-            batch.num_rows,
-            batch.num_cols,
-            batch.row_offsets.clone(),
-            batch.col_indices.clone(),
-            batch.values.clone(),
-            batch.num_inequality_constraints,
-        );
+        let simd = solve_batch::<f64x4>(batch);
+        let scalar = solve_batch::<f64>(batch);
 
-        for (group, lps) in (0..batch.num_lps()).collect::<Vec<_>>().chunks(4).enumerate() {
-            // A final group with fewer than four programs repeats its last one.
-            let lane_lp = |lane: usize| lps[lane.min(lps.len() - 1)];
-            let pack = |vectors: &[Vec<f64>], len: usize| -> Vec<f64x4> {
-                (0..len)
-                    .map(|i| f64x4::from(std::array::from_fn::<f64, 4, _>(|lane| vectors[lane_lp(lane)][i])))
-                    .collect()
-            };
-            let b = pack(&batch.b, batch.num_rows);
-            let c = pack(&batch.c, batch.num_cols);
+        for (lp, ((objective, status), (scalar_objective, scalar_status))) in simd.iter().zip(&scalar).enumerate() {
+            assert!(status.converged(), "{}: program {lp} did not converge", batch.name);
+            assert_eq!(status, scalar_status, "{}: program {lp}", batch.name);
 
-            let solution = solver.solve(&b, &c, &Tolerances::default(), MAX_ITERATIONS);
-
-            for (lane, &lp) in lps.iter().enumerate() {
-                assert!(
-                    solution.status[lane].converged,
-                    "{}: program {lp} in group {group} did not converge",
-                    batch.name
-                );
-
-                let objective: f64 = solution
-                    .x
-                    .iter()
-                    .zip(&batch.c[lp])
-                    .map(|(x, c)| x.as_array()[lane] * c)
-                    .sum();
-                let reference = batch.reference_objective[lp];
-                assert!(
-                    (objective - reference).abs() <= 1e-6 * reference.abs().max(1.0),
-                    "{}: program {lp} has objective {objective} but the reference is {reference}",
-                    batch.name
-                );
-            }
+            let reference = batch.reference_objective[lp];
+            let tolerance = 1e-6 * reference.abs().max(1.0);
+            assert!(
+                (objective - reference).abs() <= tolerance && (scalar_objective - reference).abs() <= tolerance,
+                "{}: program {lp} has objective {objective} ({scalar_objective} one at a time) but the reference is {reference}",
+                batch.name
+            );
         }
     }
 }
