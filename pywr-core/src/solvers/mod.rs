@@ -38,6 +38,8 @@ mod highs;
 mod ipm_ocl;
 #[cfg(feature = "ipm-simd")]
 mod ipm_simd;
+#[cfg(any(feature = "ipm-simd", feature = "ipm-ocl"))]
+mod ipm_status;
 #[cfg(feature = "microlp")]
 mod microlp;
 
@@ -288,12 +290,15 @@ pub enum SolverSolveError {
         upper_bound: f64,
     },
     #[error(
-        "The interior point method did not converge within {max_iterations} iterations for {num_failed} of {num_solved} scenarios."
+        "The interior point method failed for {num_failed} of {num_solved} scenarios solved together; scenario {scenario} {outcome}."
     )]
-    IpmNotConverged {
+    IpmFailed {
         num_failed: usize,
         num_solved: usize,
-        max_iterations: usize,
+        /// The index of the first scenario that failed.
+        scenario: usize,
+        /// How the solve of that scenario ended.
+        outcome: String,
     },
     #[cfg(feature = "clp")]
     #[error("Clp error.")]

@@ -1,16 +1,53 @@
 mod lp_batch;
 
-pub use lp_batch::{LpBatch, LpBatchError};
+pub use lp_batch::{InequalityForm, LpBatch, LpBatchError};
 use nalgebra_sparse::csr::CsrMatrix;
 use std::cmp::Ordering;
+
+/// How the solve of a single linear program ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LpOutcome {
+    /// The program met its tolerances.
+    Optimal,
+    /// The iteration limit was reached first. This is also the outcome of a solve that has not
+    /// finished.
+    #[default]
+    IterationLimit,
+    /// The program has no feasible point.
+    PrimalInfeasible,
+    /// The objective can be made as large as you like.
+    DualInfeasible,
+    /// The iterates were lost to rounding error or overflow.
+    NumericalError,
+}
+
+impl std::fmt::Display for LpOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = match self {
+            Self::Optimal => "is optimal",
+            Self::IterationLimit => "reached the iteration limit",
+            Self::PrimalInfeasible => "is infeasible",
+            Self::DualInfeasible => "is unbounded",
+            Self::NumericalError => "failed for numerical reasons",
+        };
+        f.write_str(text)
+    }
+}
 
 /// The outcome of solving a single linear program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LpStatus {
     /// The number of path-following steps taken before the solve stopped.
     pub iterations: u32,
-    /// Whether the linear program met its tolerances within the iteration limit.
-    pub converged: bool,
+    /// How the solve ended.
+    pub outcome: LpOutcome,
+}
+
+impl LpStatus {
+    /// Whether the program met its tolerances.
+    pub fn converged(&self) -> bool {
+        self.outcome == LpOutcome::Optimal
+    }
 }
 
 /// The indices for the LDL decomposition of A*AT

@@ -4,6 +4,7 @@ use crate::clock::Instant;
 use crate::network::{EdgeIndex, Network};
 use crate::node::{Node, NodeBounds, NodeType};
 use crate::solvers::col_edge_map::{ColumnEdgeMap, ColumnEdgeMapBuilder};
+use crate::solvers::ipm_status::record_lp_status;
 use crate::solvers::{
     MultiStateSolver, MultiStateSolverConfig, SolverFeatures, SolverSetupError, SolverSolveError, SolverTimings,
 };
@@ -17,8 +18,6 @@ pub use settings::{SimdIpmSolverSettings, SimdIpmSolverSettingsBuilder};
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use wide::f64x4;
-
-const B_MAX: f64 = 999999.0;
 
 #[derive(Debug)]
 struct Matrix {
@@ -56,8 +55,27 @@ struct Lp {
     inequality: Matrix,
     equality: Matrix,
     num_cols: usize,
+    /// The lower bound of every row, inequality rows first. One scenario per lane.
+    row_lower: Vec<f64x4>,
+    /// The upper bound of every row, inequality rows first. One scenario per lane.
     row_upper: Vec<f64x4>,
     col_obj_coef: Vec<f64x4>,
+}
+
+/// Pack a value for each scenario into the lanes of a SIMD vector.
+///
+/// If there are fewer scenarios than lanes the last value is repeated.
+fn pack_lanes(values: &[f64]) -> f64x4 {
+    match values {
+        [] => panic!("No values were given for the SIMD lanes."),
+        values if values.len() > 4 => panic!("More values were given than there are SIMD lanes."),
+        values => {
+            let last = values[values.len() - 1];
+            f64x4::from(std::array::from_fn::<f64, 4, _>(|lane| {
+                *values.get(lane).unwrap_or(&last)
+            }))
+        }
+    }
 }
 
 impl Lp {
@@ -67,44 +85,22 @@ impl Lp {
     }
 
     pub fn add_obj_coefficient(&mut self, col: usize, obj_coef: &[f64]) {
-        let value = if obj_coef.is_empty() {
-            panic!("Row bound vector is empty!")
-        } else if obj_coef.len() > 4 {
-            panic!("Row bound vector is larger than the number of SIMD lanes.")
-        } else if obj_coef.len() == 4 {
-            f64x4::from(obj_coef)
-        } else {
-            // Pad the last entry to ensure it is the full width
-            let pad: Vec<_> = (0..4 - obj_coef.len()).map(|_| *obj_coef.last().unwrap()).collect();
-            let values = [obj_coef, &pad].concat();
-            f64x4::from(values.as_slice())
-        };
-
-        self.col_obj_coef[col] += value;
+        self.col_obj_coef[col] += pack_lanes(obj_coef);
     }
 
-    /// Reset the row bounds to `FMIN` and `FMAX` for all rows with a mask.
+    /// Remove the bounds from every inequality row.
     fn reset_row_bounds(&mut self) {
-        for ub in self.row_upper.iter_mut().take(self.inequality.nrows()) {
-            *ub = f64x4::splat(B_MAX)
-        }
+        let num_rows = self.inequality.nrows();
+        self.row_lower[..num_rows].fill(f64x4::splat(f64::NEG_INFINITY));
+        self.row_upper[..num_rows].fill(f64x4::splat(f64::INFINITY));
     }
 
-    pub fn apply_row_bounds(&mut self, row: usize, ub: &[f64]) {
-        let value = if ub.is_empty() {
-            panic!("Row bound vector is empty!")
-        } else if ub.len() > 4 {
-            panic!("Row bound vector is larger than the number of SIMD lanes.")
-        } else if ub.len() == 4 {
-            f64x4::from(ub)
-        } else {
-            // Pad the last entry to ensure it is the full width
-            let pad: Vec<_> = (0..4 - ub.len()).map(|_| *ub.last().unwrap()).collect();
-            let values = [ub, &pad].concat();
-            f64x4::from(values.as_slice())
-        };
-
-        self.row_upper[row] = self.row_upper[row].min(value);
+    /// Tighten the bounds of a row to at least `lb` and at most `ub`, given for each scenario.
+    ///
+    /// A row can be shared by several nodes, in which case it takes the tightest of their bounds.
+    pub fn apply_row_bounds(&mut self, row: usize, lb: &[f64], ub: &[f64]) {
+        self.row_lower[row] = self.row_lower[row].max(pack_lanes(lb));
+        self.row_upper[row] = self.row_upper[row].min(pack_lanes(ub));
     }
 
     fn get_full_matrix(&self) -> Matrix {
@@ -182,6 +178,8 @@ impl LpBuilder {
         // By using chunks we make sure any scenarios that do not divide in to the number
         // of lanes are padded at the end.
         // let row_range: Vec<_> = (0..num_rows).collect();
+        // Equality rows are fixed at zero; the bounds of the inequality rows are set each solve.
+        let row_lower = (0..num_rows).map(|_| f64x4::splat(0.0)).collect();
         let row_upper = (0..num_rows).map(|_| f64x4::splat(0.0)).collect();
 
         // let col_range: Vec<_> = (0..self.num_cols).collect();
@@ -220,6 +218,7 @@ impl LpBuilder {
             inequality,
             equality,
             num_cols: self.num_cols,
+            row_lower,
             row_upper,
             col_obj_coef,
         }
@@ -253,13 +252,6 @@ impl RowBuilder {
         }
     }
 
-    fn clone_negative(&self) -> Self {
-        Self {
-            upper: self.upper,
-            columns: self.columns.iter().map(|(k, v)| (*k, -v)).collect(),
-        }
-    }
-
     /// Add an element to the row
     ///
     /// If the column already exists `value` will be added to the existing coefficient.
@@ -280,6 +272,10 @@ struct BuiltSolver {
 impl BuiltSolver {
     pub fn col_obj_coef(&self) -> &[f64x4] {
         &self.lp.col_obj_coef
+    }
+
+    pub fn row_lower(&self) -> &[f64x4] {
+        &self.lp.row_lower
     }
 
     pub fn row_upper(&self) -> &[f64x4] {
@@ -376,31 +372,38 @@ impl BuiltSolver {
                                 // Only the maximum flow is applied. A model with a minimum flow
                                 // requires `SolverFeatures::NodeMinFlow`, which this solver lacks.
                                 match node.get_bounds(network, state).expect("Failed to get node bounds.") {
-                                    NodeBounds::Flow(bounds) => bounds.max_flow.min(B_MAX),
+                                    NodeBounds::Flow(bounds) => bounds.max_flow,
                                     _ => panic!("Flow bounds expected for Input, Output and Link nodes."),
                                 }
                             })
                             .collect();
+                        let lb = vec![f64::NEG_INFINITY; ub.len()];
                         // Apply the bounds to LP
-                        self.lp.apply_row_bounds(*row_ids.next().unwrap(), ub.as_slice());
+                        self.lp
+                            .apply_row_bounds(*row_ids.next().unwrap(), lb.as_slice(), ub.as_slice());
                     }
                 }
                 NodeType::Storage => {
-                    // Storage nodes instead have two constraints for available and missing volume.
-                    let (avail, missing): (Vec<_>, Vec<_>) = states
+                    // The net inflow to a storage node is bounded below by the volume that can
+                    // be released and above by the volume that can be stored.
+                    //
+                    // The flows from an interior point method are not exact, so a node's volume
+                    // can drift a little outside its limits. Neither volume is allowed to be
+                    // negative, as that would ask the node to release from empty or store when
+                    // full, and the program would be infeasible.
+                    let (lb, ub): (Vec<_>, Vec<_>) = states
                         .iter()
                         .map(
                             |state| match node.get_bounds(network, state).expect("Failed to get node bounds.") {
-                                NodeBounds::Volume(bounds) => (bounds.available / dt, bounds.missing / dt),
+                                NodeBounds::Volume(bounds) => {
+                                    (-bounds.available.max(0.0) / dt, bounds.missing.max(0.0) / dt)
+                                }
                                 _ => panic!("Volume bounds expected for Storage nodes."),
                             },
                         )
                         .unzip();
-                    // Storage nodes add two rows the LP. First is the bounds on increase
-                    // in volume. The second is the bounds on decrease in volume.
-                    self.lp.apply_row_bounds(*row_ids.next().unwrap(), missing.as_slice());
-
-                    self.lp.apply_row_bounds(*row_ids.next().unwrap(), avail.as_slice());
+                    self.lp
+                        .apply_row_bounds(*row_ids.next().unwrap(), lb.as_slice(), ub.as_slice());
                 }
             }
         }
@@ -585,14 +588,10 @@ impl SolverBuilder {
                     }
                 }
                 NodeType::Storage => {
-                    // Storage nodes have a different type of constraint
+                    // A storage node has one row for its net inflow, bounded on both sides.
                     let mut row = RowBuilder::upper();
                     self.add_node(node, 1.0, &mut row);
-                    let row_id = self.builder.add_row(row.clone()).unwrap();
-                    row_ids.push(row_id);
-
-                    let neg_row = row.clone_negative();
-                    let row_id = self.builder.add_row(neg_row).unwrap();
+                    let row_id = self.builder.add_row(row).unwrap();
                     row_ids.push(row_id);
                 }
             }
@@ -639,7 +638,6 @@ impl MultiStateSolverConfig for SimdIpmSolverSettings {
                 matrix.row_starts,
                 matrix.columns,
                 matrix.elements,
-                built.lp.inequality.nrows(),
             );
 
             built_solvers.push(built);
@@ -659,7 +657,7 @@ impl MultiStateSolverConfig for SimdIpmSolverSettings {
 impl SimdIpmF64Solver {
     /// The linear programs most recently given to the interior point method.
     ///
-    /// There is one program per scenario, holding the bounds and costs from the last call to
+    /// There is one program per scenario, holding the row bounds and costs from the last call to
     /// [`MultiStateSolver::solve`]. This is used to capture programs for the benchmarks and
     /// tests of the interior point method.
     pub fn lp_batch(&self, name: &str) -> ipm_simd::LpBatch {
@@ -668,14 +666,19 @@ impl SimdIpmF64Solver {
         let num_rows = matrix.nrows();
         let num_cols = first.lp.num_cols;
 
-        let mut b = Vec::with_capacity(self.num_scenarios);
+        // A bound the solver treats as infinite is recorded as no bound.
+        let bound = |value: f64| (value.abs() < ipm_simd::INFINITE_BOUND).then_some(value);
+
+        let mut row_lower = Vec::with_capacity(self.num_scenarios);
+        let mut row_upper = Vec::with_capacity(self.num_scenarios);
         let mut c = Vec::with_capacity(self.num_scenarios);
 
         for (chunk, built) in self.built.iter().enumerate() {
             // The last chunk may have fewer scenarios than lanes; the spare lanes are padding.
             let num_lanes = (self.num_scenarios - chunk * 4).min(4);
             for lane in 0..num_lanes {
-                b.push(built.row_upper().iter().map(|v| v.as_array()[lane]).collect());
+                row_lower.push(built.row_lower().iter().map(|v| bound(v.as_array()[lane])).collect());
+                row_upper.push(built.row_upper().iter().map(|v| bound(v.as_array()[lane])).collect());
                 c.push(built.col_obj_coef().iter().map(|v| v.as_array()[lane]).collect());
             }
         }
@@ -684,11 +687,11 @@ impl SimdIpmF64Solver {
             name: name.to_string(),
             num_rows,
             num_cols,
-            num_inequality_constraints: first.lp.inequality.nrows(),
             row_offsets: matrix.row_starts,
             col_indices: matrix.columns,
             values: matrix.elements,
-            b,
+            row_lower,
+            row_upper,
             c,
             reference_objective: Vec::new(),
         }
@@ -708,7 +711,8 @@ impl MultiStateSolver for SimdIpmF64Solver {
             .par_chunks_mut(4)
             .zip(&mut self.built)
             .zip(&mut self.ipm)
-            .map(|((chunk_states, built), ipm)| {
+            .enumerate()
+            .map(|(chunk, ((chunk_states, built), ipm))| {
                 let mut timings = SolverTimings::default();
 
                 built.update(network, timestep, chunk_states, &mut timings)?;
@@ -716,6 +720,7 @@ impl MultiStateSolver for SimdIpmF64Solver {
                 let now = Instant::now();
 
                 let solution = ipm.solve(
+                    built.row_lower(),
                     built.row_upper(),
                     built.col_obj_coef(),
                     &self.tolerances,
@@ -725,18 +730,7 @@ impl MultiStateSolver for SimdIpmF64Solver {
                 timings.solve += now.elapsed();
 
                 // Lanes beyond the number of states are padding, and are not counted.
-                let status = &solution.status[..chunk_states.len()];
-                let num_failed = status.iter().filter(|s| !s.converged).count();
-                if num_failed > 0 {
-                    return Err(SolverSolveError::IpmNotConverged {
-                        num_failed,
-                        num_solved: status.len(),
-                        max_iterations: self.max_iterations.get(),
-                    });
-                }
-                for lane_status in status {
-                    timings.iterations.record(lane_status.iterations as u64);
-                }
+                record_lp_status(&solution.status[..chunk_states.len()], chunk * 4, &mut timings)?;
 
                 let start_save_solution = Instant::now();
 

@@ -1,230 +1,190 @@
+//! An interior point solver for many small linear programs that share a constraint matrix.
+//!
+//! The solver is generic over the group of values it works on (see [`Lanes`]). With `f64` it
+//! solves one program at a time; with [`wide::f64x4`] it solves four at once using SIMD.
 mod common;
+mod lanes;
 mod path_following_direct;
 
-use crate::path_following_direct::{normal_eqn_init, normal_eqn_step};
-use common::{Matrix, dual_feasibility, primal_feasibility};
+use common::Matrix;
 use ipm_common::SparseNormalCholeskyIndices;
-pub use ipm_common::{LpBatch, LpStatus};
+pub use ipm_common::{LpBatch, LpOutcome, LpStatus};
+pub use lanes::Lanes;
 use nalgebra_sparse::CsrMatrix;
-use path_following_direct::ANormIndices;
-use path_following_direct::LDecompositionIndices;
-use path_following_direct::{LIndices, LTIndices};
-use std::f64;
-use std::fmt::Debug;
+pub use path_following_direct::INFINITE_BOUND;
+use path_following_direct::{FactorIndices, PathData, Progress, RowData, WorkData, normal_eqn_init, normal_eqn_step};
 use std::num::NonZeroUsize;
 use wide::f64x4;
 
-struct PathData {
-    x: Vec<f64x4>,
-    z: Vec<f64x4>,
-    y: Vec<f64x4>,
-    w: Vec<f64x4>,
-}
-
-impl PathData {
-    pub fn new(num_rows: usize, num_cols: usize, num_inequality_constraints: usize) -> Self {
-        Self {
-            x: (0..num_cols).map(|_| f64x4::splat(0.0)).collect(),
-            z: (0..num_cols).map(|_| f64x4::splat(0.0)).collect(),
-            y: (0..num_rows).map(|_| f64x4::splat(0.0)).collect(),
-            w: (0..num_inequality_constraints).map(|_| f64x4::splat(0.0)).collect(),
-        }
-    }
-}
-
-pub struct PathFollowingDirectSimdData {
-    a: Matrix,
-    at: Matrix,
-    a_norm_ptr: ANormIndices,
-    l_decomp_ptr: LDecompositionIndices,
-    l_ptr: LIndices,
-    lt_ptr: LTIndices,
-    l_data: Vec<f64x4>,
-
-    path_buffers: PathData,
-    delta_path_buffers: PathData,
-
-    tmp: Vec<f64x4>,
-    rhs: Vec<f64x4>,
-}
-
-impl PathFollowingDirectSimdData {
-    pub fn from_data(a: &CsrMatrix<f64>, num_inequality_constraints: usize) -> Self {
-        let num_rows = a.nrows();
-        let num_cols = a.ncols();
-
-        let a_buffers = Matrix::from_sparse_matrix(a);
-        let at = a.transpose();
-        let at_buffers = Matrix::from_sparse_matrix(&at);
-
-        let normal_indices = SparseNormalCholeskyIndices::from_matrix(a);
-
-        let a_norm_ptr = ANormIndices::from_indices(&normal_indices);
-        let l_decomp_ptr = LDecompositionIndices::from_indices(&normal_indices);
-        let l_ptr = LIndices::from_indices(&normal_indices);
-        let lt_ptr = LTIndices::from_indices(&normal_indices);
-
-        // println!("anorm_indptr: {}", normal_indices.anorm_indptr.len());
-        // println!("anorm_indptr_i: {}", normal_indices.anorm_indptr_i.len());
-        // println!("anorm_indptr_j: {}", normal_indices.anorm_indptr_j.len());
-        // println!("anorm_indices: {}", normal_indices.anorm_indices.len());
-        // println!("ldecomp_indptr: {}", normal_indices.ldecomp_indptr.len());
-        // println!("ldecomp_indptr_i: {}", normal_indices.ldecomp_indptr_i.len());
-        // println!("ldecomp_indptr_j: {}", normal_indices.ldecomp_indptr_j.len());
-        // println!("lindptr: {}", normal_indices.lindptr.len());
-        // println!("ldiag_indptr: {}", normal_indices.ldiag_indptr.len());
-        // println!("lindices: {}", normal_indices.lindices.len());
-        // println!("ltindptr: {}", normal_indices.ltindptr.len());
-        // println!("ltindices: {}", normal_indices.ltindices.len());
-        // println!("ltmap: {}", normal_indices.ltmap.len());
-
-        // Require ldata for every SIMD lane
-        let l_data: Vec<f64x4> = (0..normal_indices.lindices.len()).map(|_| f64x4::splat(0.0)).collect();
-
-        let path_buffers = PathData::new(num_rows, num_cols, num_inequality_constraints);
-        let delta_path_buffers = PathData::new(num_rows, num_cols, num_inequality_constraints);
-
-        // Work buffers
-        let tmp = (0..num_cols).map(|_| f64x4::splat(0.0)).collect();
-        let rhs = (0..num_rows).map(|_| f64x4::splat(0.0)).collect();
-
-        Self {
-            a: a_buffers,
-            at: at_buffers,
-            a_norm_ptr,
-            l_decomp_ptr,
-            l_ptr,
-            lt_ptr,
-            l_data,
-            path_buffers,
-            delta_path_buffers,
-            tmp,
-            rhs,
-        }
-    }
-}
-
+/// The tolerances a solution must meet.
+///
+/// Each is relative to the size of the program:
+///
+/// - primal feasibility: `|| b - Ax - w || / (1 + || b ||)`
+/// - dual feasibility: `|| c - A^T y + z || / (1 + || c ||)`
+/// - optimality: the sum of the complementarity products, `x.z + s_u.v + s_l.q`, divided by
+///   `1 + |c.x|`. For a feasible point this is the gap between the primal and dual objectives.
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub struct Tolerances {
-    pub primal_feasibility: f64x4,
-    pub dual_feasibility: f64x4,
-    pub optimality: f64x4,
+    pub primal_feasibility: f64,
+    pub dual_feasibility: f64,
+    pub optimality: f64,
 }
 
 impl Default for Tolerances {
     fn default() -> Self {
         Self {
-            primal_feasibility: f64x4::splat(1e-8),
-            dual_feasibility: f64x4::splat(1e-8),
-            optimality: f64x4::splat(1e-8),
+            primal_feasibility: 1e-8,
+            dual_feasibility: 1e-8,
+            // An interior point is not at a vertex, and the flows it gives are only as accurate
+            // as the gap allows. This is tight enough for flows to agree with a simplex
+            // solver's to about 1e-6.
+            optimality: 1e-10,
         }
     }
 }
 
-/// The result of solving one linear program per SIMD lane.
-pub struct SimdSolution<'a> {
+/// The result of solving one linear program per lane.
+pub struct Solution<'a, T> {
     /// The value of each column, with one linear program per lane.
-    pub x: &'a [f64x4],
+    pub x: &'a [T],
     /// The status of the linear program in each lane.
-    pub status: [LpStatus; 4],
+    pub status: &'a [LpStatus],
 }
 
-pub struct PathFollowingDirectSimdSolver {
-    buffers: PathFollowingDirectSimdData,
+/// A path-following interior point solver that factorises the normal equations directly.
+///
+/// It solves one linear program per lane of `T`:
+///
+/// ```text
+/// maximise c.x  subject to  l <= Ax <= u,  x >= 0
+/// ```
+///
+/// The constraint matrix is given once. The bounds on the rows and the objective are given to
+/// each solve, and may differ between lanes. A bound of [`INFINITE_BOUND`] or more in magnitude
+/// is no bound, and a row with equal bounds is an equality.
+pub struct PathFollowingDirectSolver<T> {
+    a: Matrix<T>,
+    at: Matrix<T>,
+    factor: FactorIndices,
+    l_data: Vec<T>,
+    rows: RowData<T>,
+    path: PathData<T>,
+    affine_path: PathData<T>,
+    delta_path: PathData<T>,
+    work: WorkData<T>,
+    progress: Progress<T>,
+    status: Vec<LpStatus>,
 }
 
-impl PathFollowingDirectSimdSolver {
+/// The solver for four linear programs at a time.
+pub type PathFollowingDirectSimdSolver = PathFollowingDirectSolver<f64x4>;
+
+/// The solver for one linear program at a time.
+pub type PathFollowingDirectScalarSolver = PathFollowingDirectSolver<f64>;
+
+impl<T: Lanes> PathFollowingDirectSolver<T> {
+    /// Create a solver for the constraint matrix given in compressed sparse row form.
     pub fn from_data(
         num_rows: usize,
         num_cols: usize,
         row_offsets: Vec<usize>,
         col_indices: Vec<usize>,
         values: Vec<f64>,
-        num_inequality_constraints: usize,
     ) -> Self {
         let a = CsrMatrix::try_from_csr_data(num_rows, num_cols, row_offsets, col_indices, values)
             .expect("Failed to create matrix from given data");
+        let at = a.transpose();
 
-        let buffers = PathFollowingDirectSimdData::from_data(&a, num_inequality_constraints);
+        let normal_indices = SparseNormalCholeskyIndices::from_matrix(&a);
+        let l_data = vec![T::splat(0.0); normal_indices.lindices.len()];
 
-        Self { buffers }
+        Self {
+            a: Matrix::from_sparse_matrix(&a),
+            at: Matrix::from_sparse_matrix(&at),
+            factor: FactorIndices::from_indices(&normal_indices),
+            l_data,
+            rows: RowData::new(num_rows),
+            path: PathData::new(num_rows, num_cols),
+            affine_path: PathData::new(num_rows, num_cols),
+            delta_path: PathData::new(num_rows, num_cols),
+            work: WorkData::new(num_rows, num_cols),
+            progress: Progress::new(num_cols),
+            status: vec![LpStatus::default(); T::LANES],
+        }
     }
 
-    /// Solve one linear program per SIMD lane.
+    /// Solve one linear program per lane.
     ///
-    /// The solve stops when every lane has converged or after `max_iterations` steps. Lanes that
-    /// did not converge are reported in the returned status; their solution is the last iterate.
+    /// The solve stops when every lane has stopped or after `max_iterations` steps. Each lane
+    /// stops when its program is optimal, infeasible or unbounded, or when it can make no more
+    /// progress. A lane that stops making progress is optimal if its best iterate came within a
+    /// thousand times every tolerance, and is returned to that iterate; otherwise it has failed
+    /// for numerical reasons. The returned status gives the outcome of each lane; the solution of
+    /// a lane that is not optimal is its last iterate.
     pub fn solve(
         &mut self,
-        b: &[f64x4],
-        c: &[f64x4],
+        row_lower: &[T],
+        row_upper: &[T],
+        c: &[T],
         tolerances: &Tolerances,
         max_iterations: NonZeroUsize,
-    ) -> SimdSolution<'_> {
-        normal_eqn_init(
-            &mut self.buffers.path_buffers.x,
-            &mut self.buffers.path_buffers.z,
-            &mut self.buffers.path_buffers.y,
-            &mut self.buffers.path_buffers.w,
+    ) -> Solution<'_, T> {
+        assert_eq!(row_lower.len(), self.a.size, "One lower bound is needed for each row.");
+        assert_eq!(row_upper.len(), self.a.size, "One upper bound is needed for each row.");
+        assert_eq!(
+            c.len(),
+            self.at.size,
+            "One objective coefficient is needed for each column."
         );
 
-        let delta = f64x4::splat(0.1);
-        let mut status = [LpStatus::default(); 4];
-        let mut iter = 0;
+        self.rows.set_bounds(row_lower, row_upper, self.at.size);
+        normal_eqn_init(&self.rows, c, &mut self.path);
+        self.progress.reset();
 
-        loop {
-            let lane_status = normal_eqn_step(
-                &self.buffers.a,
-                &self.buffers.at,
-                &self.buffers.a_norm_ptr,
-                &self.buffers.l_decomp_ptr,
-                &self.buffers.l_ptr,
-                &self.buffers.lt_ptr,
-                &mut self.buffers.l_data,
-                &mut self.buffers.path_buffers.x,
-                &mut self.buffers.path_buffers.z,
-                &mut self.buffers.path_buffers.y,
-                &mut self.buffers.path_buffers.w,
-                b,
+        // Lanes that reach the iteration limit keep this status.
+        self.status.fill(LpStatus {
+            iterations: max_iterations.get() as u32,
+            outcome: LpOutcome::IterationLimit,
+        });
+        let all_lanes = (1u32 << T::LANES) - 1;
+        let mut done = 0u32;
+
+        for iter in 0..max_iterations.get() {
+            let outcomes = normal_eqn_step(
+                &self.a,
+                &self.at,
+                &self.factor,
+                &mut self.l_data,
+                &self.rows,
+                &mut self.path,
+                &mut self.affine_path,
+                &mut self.delta_path,
+                &mut self.work,
+                &mut self.progress,
                 c,
-                delta,
-                &mut self.buffers.delta_path_buffers.x,
-                &mut self.buffers.delta_path_buffers.z,
-                &mut self.buffers.delta_path_buffers.y,
-                &mut self.buffers.delta_path_buffers.w,
-                &mut self.buffers.tmp,
-                &mut self.buffers.rhs,
                 tolerances,
+                done,
             );
 
-            // A converged lane takes no further steps, so its count stops at the first
-            // iteration it is seen to have converged.
-            let converged = lane_status.to_bitmask();
-            for (lane, lane_status) in status.iter_mut().enumerate() {
-                if !lane_status.converged && converged & (1 << lane) != 0 {
-                    lane_status.iterations = iter as u32;
-                    lane_status.converged = true;
+            for (lane, outcome) in outcomes.iter().enumerate().take(T::LANES) {
+                if let Some(outcome) = outcome {
+                    self.status[lane] = LpStatus {
+                        iterations: iter as u32,
+                        outcome: *outcome,
+                    };
+                    done |= 1 << lane;
                 }
             }
 
-            if status.iter().all(|s| s.converged) {
-                break;
-            }
-
-            iter += 1;
-
-            if iter >= max_iterations.get() {
-                // Lanes that have not converged have taken every step allowed.
-                for lane_status in status.iter_mut().filter(|s| !s.converged) {
-                    lane_status.iterations = iter as u32;
-                }
+            if done == all_lanes {
                 break;
             }
         }
 
-        SimdSolution {
-            x: self.buffers.path_buffers.x.as_slice(),
-            status,
+        Solution {
+            x: self.path.x.as_slice(),
+            status: self.status.as_slice(),
         }
     }
 
@@ -234,15 +194,13 @@ impl PathFollowingDirectSimdSolver {
     #[doc(hidden)]
     pub fn refactorise(&mut self) {
         path_following_direct::normal_matrix_cholesky_decomposition(
-            &self.buffers.a,
-            &self.buffers.a_norm_ptr,
-            &self.buffers.l_decomp_ptr,
-            &self.buffers.path_buffers.x,
-            &self.buffers.path_buffers.z,
-            &self.buffers.path_buffers.y,
-            &self.buffers.path_buffers.w,
-            &self.buffers.l_ptr,
-            &mut self.buffers.l_data,
+            &self.a,
+            &self.factor.a_norm,
+            &self.factor.l_decomp,
+            &self.work.d,
+            &self.work.diag,
+            &self.factor.l,
+            &mut self.l_data,
         );
     }
 
@@ -252,12 +210,12 @@ impl PathFollowingDirectSimdSolver {
     #[doc(hidden)]
     pub fn resolve(&mut self) {
         path_following_direct::cholesky_solve(
-            self.buffers.a.size,
-            &self.buffers.l_ptr,
-            &self.buffers.lt_ptr,
-            &self.buffers.l_data,
-            &self.buffers.rhs,
-            &mut self.buffers.delta_path_buffers.y,
+            self.a.size,
+            &self.factor.l,
+            &self.factor.lt,
+            &self.l_data,
+            &self.work.rhs,
+            &mut self.delta_path.y,
         );
     }
 }

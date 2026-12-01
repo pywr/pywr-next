@@ -509,7 +509,7 @@ fn check_features_and_run<C>(
         );
         model
             .run(solver_config)
-            .unwrap_or_else(|e| panic!("Failed to solve with {}: {}", solver_config.name(), e));
+            .unwrap_or_else(|e| panic!("Failed to solve with {}: {:?}", solver_config.name(), e));
 
         // Verify any expected outputs
         for expected_output in expected_outputs {
@@ -545,7 +545,7 @@ fn check_features_and_run_multi<C>(
         );
         model
             .run_multi_scenario(solver_config)
-            .unwrap_or_else(|e| panic!("Failed to solve with {}: {}", solver_config.name(), e));
+            .unwrap_or_else(|e| panic!("Failed to solve with {}: {:?}", solver_config.name(), e));
 
         // Verify any expected outputs
         for expected_output in expected_outputs {

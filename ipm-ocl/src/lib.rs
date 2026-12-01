@@ -1,5 +1,5 @@
 use ipm_common::SparseNormalCholeskyIndices;
-pub use ipm_common::{LpBatch, LpStatus};
+pub use ipm_common::{LpBatch, LpOutcome, LpStatus};
 use log::debug;
 use nalgebra_sparse::csr::CsrMatrix;
 use std::num::NonZeroUsize;
@@ -590,10 +590,13 @@ where
         for ((lp_status, &kernel_status), &iterations) in
             self.lp_status.iter_mut().zip(&self.status).zip(&self.iterations)
         {
-            *lp_status = LpStatus {
-                iterations,
-                converged: kernel_status == 0,
+            // This kernel cannot tell why a program has not converged.
+            let outcome = if kernel_status == 0 {
+                LpOutcome::Optimal
+            } else {
+                LpOutcome::IterationLimit
             };
+            *lp_status = LpStatus { iterations, outcome };
         }
 
         self.buffers.path_buffers.x.read(&mut self.solution).enq()?;

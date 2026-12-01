@@ -92,11 +92,10 @@ fn main() {
         let path = out_dir.join(format!("{name}.json"));
         batch.write_json(&path).expect("Failed to write the linear programs.");
         println!(
-            "{}: {} programs, {} rows ({} inequality), {} columns, {} non-zeros",
+            "{}: {} programs, {} rows, {} columns, {} non-zeros",
             path.display(),
             batch.num_lps(),
             batch.num_rows,
-            batch.num_inequality_constraints,
             batch.num_cols,
             batch.values.len(),
         );
