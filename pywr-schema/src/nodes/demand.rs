@@ -28,6 +28,8 @@ node_attribute_subset_enum! {
         MaxFlow,
         /// The value of the `min_flow` metric. Defaults to 0 if `min_flow` is not defined.
         MinFlow,
+        /// The cost per unit of flow, including the costs of any virtual storage nodes.
+        Cost,
     }
 }
 
@@ -77,11 +79,15 @@ impl DemandNode {
 
 #[cfg(feature = "core")]
 impl DemandNode {
+    /// The pywr-core output node this node adds.
+    fn core_node(&self) -> UnresolvedNode {
+        UnresolvedNode::new(&self.meta.name, "output")
+    }
     pub fn input_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {
         if let Some(slot) = slot {
             Err(SchemaError::InputNodeSlotNotSupported { slot: slot.clone() })
         } else {
-            Ok(vec![UnresolvedNode::new(self.meta.name.as_str(), None)])
+            Ok(vec![self.core_node()])
         }
     }
 
@@ -89,7 +95,7 @@ impl DemandNode {
         if let Some(slot) = slot {
             Err(SchemaError::OutputNodeSlotNotSupported { slot: slot.clone() })
         } else {
-            Ok(vec![UnresolvedNode::new(self.meta.name.as_str(), None)])
+            Ok(vec![self.core_node()])
         }
     }
 
@@ -104,7 +110,7 @@ impl DemandNode {
         };
 
         let node = match component {
-            DemandNodeComponent::Inflow => UnresolvedNode::new(self.meta.name.as_str(), None),
+            DemandNodeComponent::Inflow => self.core_node(),
         };
 
         Ok(vec![node])
@@ -121,12 +127,13 @@ impl DemandNode {
             None => Self::DEFAULT_ATTRIBUTE,
         };
 
-        let name = UnresolvedNode::new(self.meta.name.as_str(), None);
+        let name = self.core_node();
 
         let metric = match attr {
             DemandNodeAttribute::Inflow => UnresolvedMetricF64::NodeInFlow(name),
             DemandNodeAttribute::MaxFlow => UnresolvedMetricF64::NodeMaxFlow(name),
             DemandNodeAttribute::MinFlow => UnresolvedMetricF64::NodeMinFlow(name),
+            DemandNodeAttribute::Cost => UnresolvedMetricF64::NodeCost(name),
             DemandNodeAttribute::Deficit => {
                 let deficit_parameter_name = ParameterName::new("deficit", Some(self.meta.name.as_str()));
 
@@ -151,7 +158,7 @@ impl DemandNode {
         network: &mut pywr_core::network::NetworkBuilder,
         args: &LoadArgs,
     ) -> Result<(), SchemaError> {
-        let mut output = pywr_core::node::NodeBuilder::output(self.meta.name.as_str());
+        let mut output = pywr_core::node::NodeBuilder::output(self.core_node());
 
         if let Some(cost) = &self.cost {
             let value = cost.load(network, args, Some(&self.meta.name))?;

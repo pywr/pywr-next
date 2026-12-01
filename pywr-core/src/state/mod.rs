@@ -796,6 +796,8 @@ pub struct State {
     inter_network_values_u64: Vec<u64>,
     // The current phase of the calculation
     current_phase: CalculationPhase,
+    // The time-step being calculated, or the first time-step before it starts
+    timestep: Option<Timestep>,
 }
 
 impl State {
@@ -805,6 +807,20 @@ impl State {
 
     pub fn set_calculation_phase(&mut self, phase: CalculationPhase) {
         self.current_phase = phase;
+    }
+
+    /// The time-step being calculated, or the first time-step before it starts.
+    ///
+    /// This is `None` only for a state that [`crate::network::Network::setup_network`] did not
+    /// create.
+    pub fn get_timestep(&self) -> Option<&Timestep> {
+        self.timestep.as_ref()
+    }
+
+    /// Set the time-step being calculated. [`crate::network::Network`] sets it to the first
+    /// time-step when it creates the state, and at the start of each time-step.
+    pub fn set_timestep(&mut self, timestep: Timestep) {
+        self.timestep = Some(timestep);
     }
 
     /// Get a reference to the network state.
@@ -1295,6 +1311,7 @@ impl StateBuilder {
             inter_network_values: vec![0.0; self.num_inter_network_values.f64],
             inter_network_values_u64: vec![0; self.num_inter_network_values.u64],
             current_phase: CalculationPhase::Before,
+            timestep: None,
         }
     }
 }

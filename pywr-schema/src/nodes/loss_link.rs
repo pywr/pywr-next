@@ -8,7 +8,7 @@ use crate::validation::NodeProblem;
 use crate::{
     error::SchemaError,
     network::LoadArgs,
-    nodes::{NodeAttribute, NodeComponent, NodeSlot},
+    nodes::{NodeAttribute, NodeComponent, NodeSlot, attributes::field_not_set},
 };
 use crate::{mermaid, node_attribute_subset_enum, node_component_subset_enum};
 #[cfg(feature = "core")]
@@ -102,6 +102,12 @@ node_attribute_subset_enum! {
         Inflow,
         Outflow,
         Loss,
+        /// The value of the `max_net_flow` metric. Requires `max_net_flow` to be defined.
+        MaxFlow,
+        /// The value of the `min_net_flow` metric. Defaults to 0 if `min_net_flow` is not defined.
+        MinFlow,
+        /// The cost per unit of net flow, including the costs of any virtual storage nodes.
+        Cost,
     }
 }
 
@@ -153,6 +159,13 @@ impl LossLinkNode {
         Self::DEFAULT_COMPONENT
     }
 
+    /// The attributes this node has; `MaxFlow` requires `max_net_flow` to be set.
+    pub fn available_attributes(&self) -> Vec<LossLinkNodeAttribute> {
+        LossLinkNodeAttribute::iter()
+            .filter(|attr| !matches!(attr, LossLinkNodeAttribute::MaxFlow) || self.max_net_flow.is_some())
+            .collect()
+    }
+
     pub(crate) fn built_components(&self) -> impl Iterator<Item = LossLinkNodeComponent> + '_ {
         LossLinkNodeComponent::iter().filter(|component| match component {
             LossLinkNodeComponent::Inflow | LossLinkNodeComponent::Outflow => true,
@@ -164,11 +177,11 @@ impl LossLinkNode {
 #[cfg(feature = "core")]
 impl LossLinkNode {
     fn loss_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("loss"))
+        UnresolvedNode::new(&self.meta.name, "loss")
     }
 
     fn net_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("net"))
+        UnresolvedNode::new(&self.meta.name, "net")
     }
 
     pub fn input_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {
@@ -196,7 +209,7 @@ impl LossLinkNode {
         }
     }
     fn agg_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("agg"))
+        UnresolvedNode::new(&self.meta.name, "agg")
     }
 
     pub fn nodes_for_flow_constraints(
@@ -309,6 +322,14 @@ impl LossLinkNode {
                     0.0.into()
                 }
             }
+            LossLinkNodeAttribute::MaxFlow => {
+                if self.max_net_flow.is_none() {
+                    return Err(field_not_set(attr, &self.meta.name, "max_net_flow"));
+                }
+                UnresolvedMetricF64::NodeMaxFlow(self.net_sub_name())
+            }
+            LossLinkNodeAttribute::MinFlow => UnresolvedMetricF64::NodeMinFlow(self.net_sub_name()),
+            LossLinkNodeAttribute::Cost => UnresolvedMetricF64::NodeCost(self.net_sub_name()),
         };
 
         Ok(metric)

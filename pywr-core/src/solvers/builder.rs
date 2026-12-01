@@ -460,9 +460,9 @@ where
 
                 SolverSolveError::EdgeError {
                     from_name: from_node.name().to_string(),
-                    from_sub_name: from_node.sub_name().map(|s| s.to_string()),
+                    from_sub_name: from_node.sub_name().to_string(),
                     to_name: to_node.name().to_string(),
-                    to_sub_name: to_node.sub_name().map(|s| s.to_string()),
+                    to_sub_name: to_node.sub_name().to_string(),
                     source,
                 }
             })?;
@@ -492,7 +492,7 @@ where
                     .get_bounds(network, state)
                     .map_err(|source| SolverSolveError::NodeError {
                         name: node.name().to_string(),
-                        sub_name: node.sub_name().map(|s| s.to_string()),
+                        sub_name: node.sub_name().to_string(),
                         source,
                     })? {
                     NodeBounds::Flow(bounds) => (bounds.min_flow, bounds.max_flow),
@@ -502,7 +502,7 @@ where
             if lb > ub {
                 return Err(SolverSolveError::NodeBoundsInfeasible {
                     name: node.name().to_string(),
-                    sub_name: node.sub_name().map(|s| s.to_string()),
+                    sub_name: node.sub_name().to_string(),
                     lower_bound: lb,
                     upper_bound: ub,
                 });
@@ -545,7 +545,7 @@ where
                 .expect("No factor pairs found for an aggregated node that was setup with factors?!")
                 .map_err(|source| SolverSolveError::AggregatedNodeFactorError {
                     name: agg_node.name().to_string(),
-                    sub_name: agg_node.sub_name().map(|s| s.to_string()),
+                    sub_name: agg_node.sub_name().to_string(),
                     source,
                 })?;
 
@@ -603,7 +603,7 @@ where
                     .get_flow_bounds(network, state)
                     .map_err(|e| SolverSolveError::AggregatedNodeError {
                         name: agg_node.name().to_string(),
-                        sub_name: agg_node.sub_name().map(|s| s.to_string()),
+                        sub_name: agg_node.sub_name().to_string(),
                         source: e,
                     })?;
             self.builder.apply_row_bounds(*row_id, lb, ub);
@@ -636,7 +636,7 @@ where
             if lb > ub {
                 return Err(SolverSolveError::VirtualStorageBoundsInfeasible {
                     name: node.name().to_string(),
-                    sub_name: node.sub_name().map(|s| s.to_string()),
+                    sub_name: node.sub_name().to_string(),
                     lower_bound: lb,
                     upper_bound: ub,
                 });
@@ -882,7 +882,7 @@ where
             {
                 return Err(SolverSetupError::NodeBoundsInfeasible {
                     name: node.name().to_string(),
-                    sub_name: node.sub_name().map(|s| s.to_string()),
+                    sub_name: node.sub_name().to_string(),
                     lower_bound: bounds.min_flow,
                     upper_bound: bounds.max_flow,
                 });
@@ -987,7 +987,7 @@ where
                 .transpose()
                 .map_err(|source| SolverSetupError::AggregatedNodeFactorError {
                     name: agg_node.name().to_string(),
-                    sub_name: agg_node.sub_name().map(|s| s.to_string()),
+                    sub_name: agg_node.sub_name().to_string(),
                     source,
                 })?;
 

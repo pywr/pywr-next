@@ -41,7 +41,9 @@ pub use metric_set::{
 use ndarray::Array2;
 use ndarray::prelude::*;
 pub use parquet::{ParquetOutput, ParquetOutputBuilder, ParquetOutputError};
-pub use pywr_output_metadata::{MetricColumnExtension, MetricColumnMetadata, RUN_METADATA_KEY, RunMetadata};
+pub use pywr_output_metadata::{
+    MetricColumnExtension, MetricColumnMetadata, MetricSource, RUN_METADATA_KEY, RunMetadata,
+};
 pub use snapshot::{
     Snapshot, SnapshotBuffer, SnapshotData, SnapshotMeta, SnapshotMetricSetItem, SnapshotMetricSetMeta,
     SnapshotRecorder, SnapshotRecorderBuilder,
@@ -770,7 +772,7 @@ mod tests {
     fn test_array2_recorder() {
         let mut model_builder = simple_model(2, None);
 
-        let rec = Array2RecorderBuilder::new("test", UnresolvedMetricF64::NodeOutFlow("input".into()));
+        let rec = Array2RecorderBuilder::new("test", UnresolvedMetricF64::NodeOutFlow(("input", "input").into()));
 
         model_builder.network_builder().recorder(Box::new(rec));
 

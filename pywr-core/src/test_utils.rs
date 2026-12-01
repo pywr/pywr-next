@@ -54,20 +54,20 @@ pub fn default_domain() -> ModelDomain {
 
 /// Add a simple test network with three nodes.
 pub fn simple_network(builder: &mut NetworkBuilder, inflow_scenario: &str, num_inflow_scenarios: usize) {
-    let mut input_node = NodeBuilder::input("input");
+    let mut input_node = NodeBuilder::input(("input", "input"));
     input_node.max_flow(UnresolvedMetricF64::new_parameter_before("inflow"));
 
     builder.node(input_node);
-    builder.node(NodeBuilder::link("link"));
+    builder.node(NodeBuilder::link(("link", "link")));
 
-    let mut output_node = NodeBuilder::output("output");
+    let mut output_node = NodeBuilder::output(("output", "output"));
     output_node
         .max_flow(UnresolvedMetricF64::new_parameter_before("total-demand"))
         .cost(UnresolvedMetricF64::new_parameter_before("demand-cost"));
     builder.node(output_node);
 
-    builder.connect("input", "link");
-    builder.connect("link", "output");
+    builder.connect(("input", "input"), ("link", "link"));
+    builder.connect(("link", "link"), ("output", "output"));
 
     let mut inflow = Vec::with_capacity(num_inflow_scenarios);
     for j in 0..num_inflow_scenarios {
@@ -115,18 +115,18 @@ pub fn simple_model(num_scenarios: usize, time_builder: Option<TimeDomainBuilder
 pub fn simple_storage_network() -> NetworkBuilder {
     let mut builder = NetworkBuilder::default();
 
-    let mut storage_node = NodeBuilder::storage("reservoir");
+    let mut storage_node = NodeBuilder::storage(("reservoir", "storage"));
     storage_node.initial_volume(UnresolvedStorageInitialVolume::Absolute(100.0));
     storage_node.max_volume(100.0.into());
     builder.node(storage_node);
 
-    let mut output_node = NodeBuilder::output("output");
+    let mut output_node = NodeBuilder::output(("output", "output"));
     output_node
         .max_flow(UnresolvedMetricF64::new_parameter_before("demand"))
         .cost(UnresolvedMetricF64::new_parameter_before("demand-cost"));
     builder.node(output_node);
 
-    builder.connect("reservoir", "output");
+    builder.connect(("reservoir", "storage"), ("output", "output"));
 
     // Apply demand to the model
     // TODO convenience function for adding a constant constraint.
@@ -566,7 +566,7 @@ fn make_simple_system<R: Rng + ?Sized>(
 ) {
     let inflow_parameter_name = ParameterName::new("inflow", Some(suffix));
     let input_cost = rng.random_range(-20.0..-5.00);
-    let mut input_node = NodeBuilder::input("input");
+    let mut input_node = NodeBuilder::input(("input", "input"));
     input_node
         .sub_name(suffix)
         .max_flow(UnresolvedMetricF64::new_parameter_before(inflow_parameter_name.clone()))
@@ -574,7 +574,7 @@ fn make_simple_system<R: Rng + ?Sized>(
 
     builder.node(input_node);
 
-    let mut link_node = NodeBuilder::link("link");
+    let mut link_node = NodeBuilder::link(("link", "link"));
     link_node.sub_name(suffix);
     builder.node(link_node);
 
@@ -582,7 +582,7 @@ fn make_simple_system<R: Rng + ?Sized>(
     let mut outflow: f64 = outflow_distr.sample(rng);
     outflow = outflow.max(0.0);
 
-    let mut output_node = NodeBuilder::output("output");
+    let mut output_node = NodeBuilder::output(("output", "output"));
     output_node
         .sub_name(suffix)
         .max_flow(outflow.into())
@@ -590,12 +590,12 @@ fn make_simple_system<R: Rng + ?Sized>(
     builder.node(output_node);
 
     builder.connect(
-        UnresolvedNode::new("input", Some(suffix)),
-        UnresolvedNode::new("link", Some(suffix)),
+        UnresolvedNode::new("input", suffix),
+        UnresolvedNode::new("link", suffix),
     );
     builder.connect(
-        UnresolvedNode::new("link", Some(suffix)),
-        UnresolvedNode::new("output", Some(suffix)),
+        UnresolvedNode::new("link", suffix),
+        UnresolvedNode::new("output", suffix),
     );
 
     let inflow_distr: Normal<f64> = Normal::new(9.0, 1.0).unwrap();
@@ -637,7 +637,7 @@ fn make_simple_connections<R: Rng>(
         }
 
         let sub_name = format!("{i:04}->{j:04}");
-        let name = UnresolvedNode::new("transfer", Some(&sub_name));
+        let name = UnresolvedNode::new("transfer", &sub_name);
 
         let transfer_already_exists = network_builder.node_builder(&name).is_some();
 
@@ -645,18 +645,18 @@ fn make_simple_connections<R: Rng>(
             // Add a new transfers if it doesn't already exist
             let transfer_cost = rng.random_range(0.0..1.0);
 
-            let mut node_builder = NodeBuilder::new("transfer", NodeType::Link);
-            node_builder.sub_name(&sub_name).cost(transfer_cost.into());
+            let mut node_builder = NodeBuilder::new(("transfer", sub_name.as_str()), NodeType::Link);
+            node_builder.cost(transfer_cost.into());
 
             network_builder.node(node_builder);
 
             network_builder.connect(
-                UnresolvedNode::new("link", Some(&format!("sys-{i:04}"))),
-                UnresolvedNode::new("transfer", Some(&sub_name)),
+                UnresolvedNode::new("link", &format!("sys-{i:04}")),
+                UnresolvedNode::new("transfer", &sub_name),
             );
             network_builder.connect(
-                UnresolvedNode::new("transfer", Some(&sub_name)),
-                UnresolvedNode::new("link", Some(&format!("sys-{j:04}"))),
+                UnresolvedNode::new("transfer", &sub_name),
+                UnresolvedNode::new("link", &format!("sys-{j:04}")),
             );
 
             connections_added += 1;

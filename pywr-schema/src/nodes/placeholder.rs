@@ -27,12 +27,16 @@ impl PlaceholderNode {
 
 #[cfg(feature = "core")]
 impl PlaceholderNode {
+    /// The name a node connected to this placeholder would reach.
+    fn core_node(&self) -> UnresolvedNode {
+        UnresolvedNode::new(&self.meta.name, "placeholder")
+    }
     pub fn input_connectors(&self) -> Result<Vec<UnresolvedNode>, SchemaError> {
-        Ok(vec![self.meta.name.as_str().into()])
+        Ok(vec![self.core_node()])
     }
 
     pub fn output_connectors(&self) -> Result<Vec<UnresolvedNode>, SchemaError> {
-        Ok(vec![self.meta.name.as_str().into()])
+        Ok(vec![self.core_node()])
     }
     pub fn add_to_network(&self) -> Result<(), SchemaError> {
         Err(SchemaError::PlaceholderNodeNotAllowed {
