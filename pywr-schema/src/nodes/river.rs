@@ -151,28 +151,28 @@ impl RiverNode {
 impl RiverNode {
     /// The sub-name of the output node.
     fn loss_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("loss"))
+        UnresolvedNode::new(&self.meta.name, "loss")
     }
 
     /// The name of net flow node.
     fn net_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("net"))
+        UnresolvedNode::new(&self.meta.name, "net")
     }
     fn output_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("inflow"))
+        UnresolvedNode::new(&self.meta.name, "inflow")
     }
 
     fn input_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("outflow"))
+        UnresolvedNode::new(&self.meta.name, "outflow")
     }
 
     /// The name of the aggregated node to handle the proportional loss.
     fn agg_loss_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("aggregated_loss_node"))
+        UnresolvedNode::new(&self.meta.name, "aggregated_loss_node")
     }
 
     fn agg_routing_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("aggregated_routing_node"))
+        UnresolvedNode::new(&self.meta.name, "aggregated_routing_node")
     }
 
     pub fn input_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {

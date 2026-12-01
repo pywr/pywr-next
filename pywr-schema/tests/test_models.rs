@@ -52,6 +52,11 @@ model_tests! {
     test_csv1: ("csv1.json", vec![("csv1-outputs-long.csv", ResultsShape::Long), ("csv1-outputs-wide.csv", ResultsShape::Wide)], vec![], vec![]),
     test_csv2: ("csv2.json", vec![("csv2-outputs-long.csv", ResultsShape::Long), ("csv2-outputs-wide.csv", ResultsShape::Wide)], vec![], vec![]),
     test_csv3: ("csv3.json", vec![("csv3-outputs-long.csv", ResultsShape::Long)], vec![], vec![]),
+    test_constraint_attributes1: ("constraint-attributes1.json", vec![("constraint-attributes1-expected.csv", ResultsShape::Long)], vec!["ipm-simd", "ipm-ocl-f64"], vec![]),
+    test_core_nodes1: ("core-nodes1.json", vec![("core-nodes1-named-expected.csv", ResultsShape::Long), ("core-nodes1-all-expected.csv", ResultsShape::Long)], vec!["ipm-simd", "ipm-ocl-f64"], vec![]),
+    test_cost_attributes1: ("cost-attributes1.json", vec![("cost-attributes1-expected.csv", ResultsShape::Long)], vec!["ipm-simd", "ipm-ocl-f64"], vec![]),
+    test_virtual_node_attributes1: ("virtual-node-attributes1.json", vec![("virtual-node-attributes1-expected.csv", ResultsShape::Long)], vec!["ipm-simd", "ipm-ocl-f64"], vec![]),
+    test_virtual_node_attribute_order1: ("virtual-node-attribute-order1.json", vec![("virtual-node-attribute-order1-expected.csv", ResultsShape::Long)], vec!["ipm-simd", "ipm-ocl-f64"], vec![]),
     test_deficit_agg1: ("deficit-agg1.json", vec![("deficit-agg1-expected.csv", ResultsShape::Long)], vec![], vec![]),
     test_deficit_agg2: ("deficit-agg2.json", vec![("deficit-agg2-expected.csv", ResultsShape::Long)], vec![], vec![]),
     test_deficit_agg3: ("deficit-agg3.json", vec![("deficit-agg3-expected.csv", ResultsShape::Long)], vec![], vec![]),
@@ -76,6 +81,7 @@ model_tests! {
     test_loss_link1: ("loss_link1.json", vec![("loss_link1-expected.csv", ResultsShape::Long)], vec!["ipm-simd", "ipm-ocl-f64"], vec![]),
     test_loss_link2: ("loss_link2.json", vec![("loss_link2-expected.csv", ResultsShape::Long)], vec!["ipm-simd", "ipm-ocl-f64"], vec![]),
     test_muskingum: ("muskingum1.json", vec![("muskingum1-expected.csv", ResultsShape::Long)], vec!["cbc", "ipm-simd", "ipm-ocl-f64"], vec![]),
+    test_node_attribute_order1: ("node-attribute-order1.json", vec![("node-attribute-order1-expected.csv", ResultsShape::Long)], vec![], vec![]),
     // TODO this asserted internal flows in the previous test
     test_piecewise_link1: ("piecewise_link1.json", vec![("piecewise-link1-nodes.csv", ResultsShape::Long), ("piecewise-link1-edges.csv", ResultsShape::Long)], vec![], vec![]),
     // TODO not sure why this is failing in IPM solvers (https://github.com/pywr/pywr-next/issues/293)
@@ -174,6 +180,49 @@ fn test_input_files_in_memory() {
     }
 }
 
+/// A parameter that sets a node's maximum flow and also reads it can't be calculated in order, so
+/// building the model fails rather than reading the previous time-step's maximum flow, and the
+/// error names the node attribute the parameter reads.
+#[cfg(feature = "core")]
+#[test]
+fn test_parameter_reading_the_node_attribute_it_sets() {
+    let tests_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut schema = deserialise_test_model(&tests_dir.join("node-attribute-order1.json"));
+    let mut data = serde_json::to_value(&schema).unwrap();
+    let parameters = data["network"]["parameters"].as_array_mut().unwrap();
+    let max_flow = parameters
+        .iter_mut()
+        .find(|p| p["meta"]["name"] == "demand-max-flow")
+        .unwrap();
+    max_flow["metrics"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"type": "Node", "name": "demand", "attribute": "MaxFlow"}));
+    schema = serde_json::from_value(data).unwrap();
+    schema.network.outputs = None;
+
+    let error = schema
+        .create_model_builder(&FileSystem, Some(&tests_dir), None)
+        .unwrap()
+        .build()
+        .err()
+        .expect("the model should not build");
+    let mut messages = Vec::new();
+    let mut source: Option<&dyn std::error::Error> = Some(&error);
+    while let Some(e) = source {
+        messages.push(e.to_string());
+        source = e.source();
+    }
+    // The error names the node attribute the reference goes through.
+    assert!(
+        messages.iter().any(|m| m.starts_with("Circular")
+            && m.contains(
+                "`demand-max-flow` reads the MaxFlow of node `demand[output]`, which is calculated from `demand-max-flow`"
+            )),
+        "{messages:#?}"
+    );
+}
+
 fn deserialise_test_model(model_path: &Path) -> ModelSchema {
     let data = fs::read_to_string(model_path).expect("Unable to read file");
     serde_json::from_str(&data).expect("Failed to deserialize model")
@@ -261,4 +310,182 @@ fn convert_model(v1_path: &Path, v2_path: &Path) {
     let v2_expected_str = fs::read_to_string(v2_path).unwrap();
     let v2_expected: serde_json::Value = serde_json::from_str(&v2_expected_str).unwrap();
     assert_eq!(v2_converted, v2_expected);
+}
+
+/// Every core node a node builds carries the node's name, with a sub-name. A metric set's
+/// `core_nodes` finds a node's core nodes by this name.
+///
+/// This builds each test model that loads without Python, and checks the node types it covers
+/// so that a type missing from the test models is noticed.
+#[cfg(feature = "core")]
+#[test]
+fn test_core_nodes_carry_their_node_name() {
+    use pywr_schema::nodes::NodeType;
+    use std::collections::HashSet;
+    use strum::IntoEnumIterator;
+
+    let tests_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut covered: Vec<NodeType> = Vec::new();
+
+    for entry in fs::read_dir(&tests_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let Ok(data) = fs::read_to_string(&path) else { continue };
+        let Ok(schema) = serde_json::from_str::<ModelSchema>(&data) else {
+            continue;
+        };
+
+        let temp_dir = TempDir::new().unwrap();
+        let Ok(builder) = schema.create_model_builder(&FileSystem, Some(&tests_dir), Some(temp_dir.path())) else {
+            continue;
+        };
+        let Ok(model) = builder.build() else { continue };
+
+        let names: HashSet<&str> = schema.network.nodes.iter().map(|node| node.name()).collect();
+        for node in model.network().nodes() {
+            assert!(
+                names.contains(node.name()),
+                "{}: the core node `{}` does not carry the name of a node",
+                path.display(),
+                node.name()
+            );
+        }
+
+        covered.extend(schema.network.nodes.iter().map(|node| node.node_type()));
+        covered.dedup();
+    }
+
+    // A placeholder builds no core nodes.
+    let missing: Vec<NodeType> = NodeType::iter()
+        .filter(|node_type| *node_type != NodeType::Placeholder && !covered.contains(node_type))
+        .collect();
+    assert!(missing.is_empty(), "No test model builds these node types: {missing:?}");
+}
+
+/// Every attribute the `All` filters add must build and evaluate, on every node and virtual node
+/// of every test model that runs.
+#[test]
+#[cfg(feature = "clp")]
+fn test_all_attribute_filters_run_on_every_model() {
+    use pywr_core::solvers::ClpSolverSettings;
+    use pywr_schema::meta::NamedMeta;
+    use pywr_schema::metric_sets::{FilterAttributes, MetricSet, MetricSetFilters};
+
+    let tests_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let solver = ClpSolverSettings::default();
+    let mut checked = 0;
+
+    for entry in fs::read_dir(&tests_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let Ok(data) = fs::read_to_string(&path) else { continue };
+        let Ok(mut schema) = serde_json::from_str::<ModelSchema>(&data) else {
+            continue;
+        };
+
+        // Only models that run as they are can show the filter's effect.
+        let temp_dir = TempDir::new().unwrap();
+        let Ok(builder) = schema.create_model_builder(&FileSystem, Some(&tests_dir), Some(temp_dir.path())) else {
+            continue;
+        };
+        let Ok(model) = builder.build() else { continue };
+        if !model.check_solver_features(&solver) || model.run(&solver).is_err() {
+            continue;
+        }
+
+        schema.network.metric_sets.get_or_insert_with(Vec::new).push(MetricSet {
+            meta: NamedMeta {
+                name: "every-attribute".to_string(),
+                ..Default::default()
+            },
+            metrics: None,
+            core_nodes: None,
+            aggregator: None,
+            filters: MetricSetFilters {
+                all_nodes: Some(FilterAttributes::All),
+                all_virtual_nodes: Some(FilterAttributes::All),
+                ..Default::default()
+            },
+        });
+
+        let temp_dir = TempDir::new().unwrap();
+        let model = schema
+            .create_model_builder(&FileSystem, Some(&tests_dir), Some(temp_dir.path()))
+            .unwrap_or_else(|e| panic!("{}: failed to load with every attribute: {e}", path.display()))
+            .build()
+            .unwrap_or_else(|e| panic!("{}: failed to build with every attribute: {e}", path.display()));
+        model
+            .run(&solver)
+            .unwrap_or_else(|e| panic!("{}: failed to run with every attribute: {e}", path.display()));
+        checked += 1;
+    }
+
+    assert!(checked > 0, "No test model ran");
+}
+
+/// `Default` adds each node's default attribute and `All` every attribute the node has.
+#[test]
+fn test_node_filter_attributes() {
+    let model_json = |all_nodes: &str| {
+        serde_json::json!({
+            "metadata": {"title": "filters", "minimum_version": "0.1"},
+            "time": {"start": "2015-01-01", "end": "2015-01-02", "timestep": {"type": "Days", "days": 1}},
+            "network": {
+                "nodes": [
+                    {"meta": {"name": "supply"}, "type": "Input", "max_flow": {"type": "Literal", "value": 5.0}},
+                    {"meta": {"name": "demand"}, "type": "Output"}
+                ],
+                "edges": [{"from_node": "supply", "to_node": "demand"}],
+                "virtual_nodes": [
+                    {"meta": {"name": "agg"}, "type": "Aggregated", "nodes": [{"name": "supply"}]}
+                ],
+                "metric_sets": [
+                    {"meta": {"name": "ms"}, "filters": {"all_nodes": all_nodes, "all_virtual_nodes": all_nodes}}
+                ]
+            }
+        })
+    };
+
+    let metrics = |all_nodes: &str| -> Vec<(String, String)> {
+        let schema: ModelSchema = serde_json::from_value(model_json(all_nodes)).unwrap();
+        let model = schema
+            .create_model_builder(&FileSystem, None, None)
+            .unwrap()
+            .build()
+            .unwrap();
+        model.network().metric_sets()[0]
+            .metrics()
+            .iter()
+            .map(|m| (m.name().to_string(), m.attribute().to_string()))
+            .collect()
+    };
+    let pairs = |items: &[(&str, &str)]| -> Vec<(String, String)> {
+        items.iter().map(|(n, a)| (n.to_string(), a.to_string())).collect()
+    };
+
+    assert_eq!(
+        metrics("Default"),
+        pairs(&[("supply", "Outflow"), ("demand", "Inflow"), ("agg", "Outflow")])
+    );
+    // Without `max_flow` neither the demand nor the aggregated node has `MaxFlow`, and the demand
+    // has no `Deficit`.
+    assert_eq!(
+        metrics("All"),
+        pairs(&[
+            ("supply", "Outflow"),
+            ("supply", "MaxFlow"),
+            ("supply", "MinFlow"),
+            ("supply", "Cost"),
+            ("demand", "Inflow"),
+            ("demand", "MinFlow"),
+            ("demand", "Cost"),
+            ("agg", "Inflow"),
+            ("agg", "Outflow"),
+            ("agg", "MinFlow"),
+        ])
+    );
 }

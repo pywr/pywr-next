@@ -2,6 +2,8 @@ use crate::error::ComponentConversionError;
 use crate::metric::{Metric, NodeComponentReference};
 use crate::node_attribute_subset_enum;
 use crate::nodes::NodeMeta;
+#[cfg(feature = "core")]
+use crate::nodes::attributes::field_not_set;
 use crate::parameters::Parameter;
 use crate::v1::{ConversionData, TryFromV1, try_convert_node_attr, try_convert_node_meta, try_convert_parameter_attr};
 use crate::validation::VirtualNodeProblem;
@@ -17,6 +19,7 @@ use pywr_schema_macros::PywrVisitAll;
 use pywr_schema_macros::skip_serializing_none;
 use pywr_v1_schema::nodes::{AggregatedNode as AggregatedNodeV1, AggregatedStorageNode as AggregatedStorageNodeV1};
 use schemars::JsonSchema;
+use strum::IntoEnumIterator;
 use strum_macros::{Display, EnumDiscriminants, EnumIter, EnumString, IntoStaticStr};
 
 /// Defines the relationship between nodes in an `AggregatedNode`.
@@ -68,6 +71,8 @@ node_attribute_subset_enum! {
     pub enum AggregatedNodeAttribute {
         Inflow,
         Outflow,
+        MinFlow,
+        MaxFlow,
     }
 }
 
@@ -125,6 +130,13 @@ impl AggregatedNode {
         Self::DEFAULT_ATTRIBUTE
     }
 
+    /// The attributes this node offers; `MaxFlow` requires `max_flow` to be set.
+    pub fn available_attributes(&self) -> Vec<AggregatedNodeAttribute> {
+        AggregatedNodeAttribute::iter()
+            .filter(|attr| !matches!(attr, AggregatedNodeAttribute::MaxFlow) || self.max_flow.is_some())
+            .collect()
+    }
+
     /// Check that the relationship has as many factors as core requires for the members.
     pub fn validate(&self) -> Result<(), Vec<VirtualNodeProblem>> {
         let members = self.nodes.len();
@@ -155,8 +167,9 @@ impl AggregatedNode {
 
 #[cfg(feature = "core")]
 impl AggregatedNode {
-    fn name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, None)
+    /// The pywr-core aggregated node this node adds.
+    fn core_node(&self) -> UnresolvedNode {
+        UnresolvedNode::new(&self.meta.name, "aggregated")
     }
 
     pub fn add_to_network(
@@ -165,7 +178,7 @@ impl AggregatedNode {
         args: &LoadArgs,
     ) -> Result<(), SchemaError> {
         // Create the aggregated node builder
-        let mut agg_node = pywr_core::AggregatedNodeBuilder::new(self.name());
+        let mut agg_node = pywr_core::AggregatedNodeBuilder::new(self.core_node());
 
         // Add the nodes
         for node_ref in &self.nodes {
@@ -244,11 +257,18 @@ impl AggregatedNode {
             None => Self::DEFAULT_ATTRIBUTE,
         };
 
-        let name = self.name();
+        let name = self.core_node();
 
         let metric = match attr {
             AggregatedNodeAttribute::Outflow => UnresolvedMetricF64::AggregatedNodeOutFlow(name),
             AggregatedNodeAttribute::Inflow => UnresolvedMetricF64::AggregatedNodeInFlow(name),
+            AggregatedNodeAttribute::MinFlow => UnresolvedMetricF64::AggregatedNodeMinFlow(name),
+            AggregatedNodeAttribute::MaxFlow => {
+                if self.max_flow.is_none() {
+                    return Err(field_not_set(attr, &self.meta.name, "max_flow"));
+                }
+                UnresolvedMetricF64::AggregatedNodeMaxFlow(name)
+            }
         };
 
         Ok(metric)
@@ -306,6 +326,8 @@ node_attribute_subset_enum! {
     pub enum AggregatedStorageNodeAttribute {
         Volume,
         ProportionalVolume,
+        MaxVolume,
+        MinVolume,
     }
 }
 
@@ -344,8 +366,9 @@ impl AggregatedStorageNode {
 
 #[cfg(feature = "core")]
 impl AggregatedStorageNode {
-    fn name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, None)
+    /// The pywr-core aggregated storage node this node adds.
+    fn core_node(&self) -> UnresolvedNode {
+        UnresolvedNode::new(&self.meta.name, "aggregated_storage")
     }
 
     pub fn add_to_network(
@@ -371,7 +394,7 @@ impl AggregatedStorageNode {
             .flatten()
             .collect::<Vec<_>>();
 
-        let mut agg_storage_node = pywr_core::AggregatedStorageNodeBuilder::new(self.name());
+        let mut agg_storage_node = pywr_core::AggregatedStorageNodeBuilder::new(self.core_node());
 
         for node in nodes {
             agg_storage_node.node(node);
@@ -388,13 +411,15 @@ impl AggregatedStorageNode {
             None => Self::DEFAULT_ATTRIBUTE,
         };
 
-        let name = self.name();
+        let name = self.core_node();
 
         let metric = match attr {
             AggregatedStorageNodeAttribute::Volume => UnresolvedMetricF64::AggregatedStorageNodeVolume(name),
             AggregatedStorageNodeAttribute::ProportionalVolume => {
                 UnresolvedMetricF64::AggregatedStorageNodeProportionalVolume(name)
             }
+            AggregatedStorageNodeAttribute::MaxVolume => UnresolvedMetricF64::AggregatedStorageNodeMaxVolume(name),
+            AggregatedStorageNodeAttribute::MinVolume => UnresolvedMetricF64::AggregatedStorageNodeMinVolume(name),
         };
 
         Ok(metric)

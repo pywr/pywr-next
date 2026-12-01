@@ -1,8 +1,8 @@
 use crate::NodeIndex;
 use crate::models::MultiNetworkTransferIndex;
 use crate::network::{
-    AggregatedNodeIndex, AggregatedStorageNodeIndex, EdgeIndex, Network, ResolutionMaps, UnresolvedEdge,
-    VirtualStorageIndex,
+    AggregatedNodeIndex, AggregatedStorageNodeIndex, AttributeDependency, DependentAttribute, EdgeIndex, Network,
+    ResolutionMaps, UnresolvedEdge, VirtualStorageIndex,
 };
 use crate::node::{NodeError, UnresolvedNode};
 use crate::parameters::{
@@ -123,6 +123,8 @@ pub enum ParameterValueSource<T> {
 pub enum MetricF64Error {
     #[error("Node index not found: {0}")]
     NodeIndexNotFound(NodeIndex),
+    #[error("The metric needs the current time-step, but the state has none.")]
+    TimestepNotStarted,
     #[error("Virtual storage node index not found: {0}")]
     VirtualStorageIndexNotFound(VirtualStorageIndex),
     #[error("Error getting node max flow.")]
@@ -131,6 +133,10 @@ pub enum MetricF64Error {
     NodeGetMinFlowError(#[source] Box<NodeError>),
     #[error("Error getting node max volume.")]
     NodeGetMaxVolumeError(#[source] Box<NodeError>),
+    #[error("Error getting node min volume.")]
+    NodeGetMinVolumeError(#[source] Box<NodeError>),
+    #[error("Error getting node cost.")]
+    NodeGetCostError(#[source] Box<NodeError>),
     #[error("Aggregated node index not found: {0}")]
     AggregatedNodeIndexNotFound(AggregatedNodeIndex),
     #[error("Aggregated storage node index not found: {0}")]
@@ -156,10 +162,16 @@ pub enum MetricF64 {
     NodeVolume(NodeIndex),
     NodeProportionalVolume(NodeIndex),
     NodeMaxVolume(NodeIndex),
+    NodeMinVolume(NodeIndex),
+    NodeCost(NodeIndex),
     AggregatedNodeInFlow(AggregatedNodeIndex),
     AggregatedNodeOutFlow(AggregatedNodeIndex),
+    AggregatedNodeMaxFlow(AggregatedNodeIndex),
+    AggregatedNodeMinFlow(AggregatedNodeIndex),
     AggregatedStorageNodeVolume(AggregatedStorageNodeIndex),
     AggregatedStorageNodeProportionalVolume(AggregatedStorageNodeIndex),
+    AggregatedStorageNodeMaxVolume(AggregatedStorageNodeIndex),
+    AggregatedStorageNodeMinVolume(AggregatedStorageNodeIndex),
     EdgeFlow(EdgeIndex),
     MultiEdgeFlow {
         indices: Vec<EdgeIndex>,
@@ -178,6 +190,8 @@ pub enum MetricF64 {
     VirtualStorageVolume(VirtualStorageIndex),
     VirtualStorageProportionalVolume(VirtualStorageIndex),
     VirtualStorageMaxVolume(VirtualStorageIndex),
+    VirtualStorageMinVolume(VirtualStorageIndex),
+    VirtualStorageCost(VirtualStorageIndex),
     MultiNodeInFlow {
         indices: Vec<NodeIndex>,
         name: String,
@@ -221,6 +235,52 @@ impl MetricF64 {
                 .ok_or(MetricF64Error::NodeIndexNotFound(*idx))?
                 .get_max_volume(state)
                 .map_err(|e| MetricF64Error::NodeGetMaxVolumeError(Box::new(e)))?),
+            MetricF64::NodeMinVolume(idx) => Ok(network
+                .get_node(idx)
+                .ok_or(MetricF64Error::NodeIndexNotFound(*idx))?
+                .get_min_volume(state)
+                .map_err(|e| MetricF64Error::NodeGetMinVolumeError(Box::new(e)))?),
+            MetricF64::NodeCost(idx) => Ok(network
+                .get_node(idx)
+                .ok_or(MetricF64Error::NodeIndexNotFound(*idx))?
+                .get_cost(
+                    network,
+                    state.get_timestep().ok_or(MetricF64Error::TimestepNotStarted)?,
+                    state,
+                )
+                .map_err(|e| MetricF64Error::NodeGetCostError(Box::new(e)))?),
+            MetricF64::AggregatedNodeMaxFlow(idx) => network
+                .get_aggregated_node(idx)
+                .ok_or(MetricF64Error::AggregatedNodeIndexNotFound(*idx))?
+                .get_max_flow(network, state),
+            MetricF64::AggregatedNodeMinFlow(idx) => network
+                .get_aggregated_node(idx)
+                .ok_or(MetricF64Error::AggregatedNodeIndexNotFound(*idx))?
+                .get_min_flow(network, state),
+            MetricF64::AggregatedStorageNodeMaxVolume(idx) => network
+                .get_aggregated_storage_node(*idx)
+                .ok_or(MetricF64Error::AggregatedStorageNodeIndexNotFound(*idx))?
+                .iter_nodes()
+                .map(|idx| {
+                    network
+                        .get_node(idx)
+                        .ok_or(MetricF64Error::NodeIndexNotFound(*idx))?
+                        .get_max_volume(state)
+                        .map_err(|e| MetricF64Error::NodeGetMaxVolumeError(Box::new(e)))
+                })
+                .sum(),
+            MetricF64::AggregatedStorageNodeMinVolume(idx) => network
+                .get_aggregated_storage_node(*idx)
+                .ok_or(MetricF64Error::AggregatedStorageNodeIndexNotFound(*idx))?
+                .iter_nodes()
+                .map(|idx| {
+                    network
+                        .get_node(idx)
+                        .ok_or(MetricF64Error::NodeIndexNotFound(*idx))?
+                        .get_min_volume(state)
+                        .map_err(|e| MetricF64Error::NodeGetMinVolumeError(Box::new(e)))
+                })
+                .sum(),
             MetricF64::AggregatedNodeInFlow(idx) => {
                 let node = network
                     .get_aggregated_node(idx)
@@ -298,6 +358,16 @@ impl MetricF64 {
                 .get_virtual_storage_node(idx)
                 .ok_or(MetricF64Error::VirtualStorageIndexNotFound(*idx))?
                 .get_max_volume(state)?),
+            MetricF64::VirtualStorageMinVolume(idx) => Ok(network
+                .get_virtual_storage_node(idx)
+                .ok_or(MetricF64Error::VirtualStorageIndexNotFound(*idx))?
+                .get_min_volume(state)?),
+            // A virtual storage node without a cost costs nothing.
+            MetricF64::VirtualStorageCost(idx) => Ok(network
+                .get_virtual_storage_node(idx)
+                .ok_or(MetricF64Error::VirtualStorageIndexNotFound(*idx))?
+                .get_cost(network, state)?
+                .unwrap_or(0.0)),
             MetricF64::AggregatedStorageNodeVolume(idx) => {
                 let node = network
                     .get_aggregated_storage_node(*idx)
@@ -468,8 +538,13 @@ pub enum MetricConsumerPhase {
 pub enum MetricF64ResolutionError {
     #[error("Node not found when resolving F64 metric: {node}")]
     NodeNotFound { node: UnresolvedNode },
-    #[error("Parameter not found when resolving F64 metric: {parameter}")]
-    ParameterNotFound { parameter: ParameterName },
+    #[error("Parameter not found when resolving F64 metric: {parameter}{}", attribute.as_ref().map(|a| format!(" (the {a} is calculated from it)")).unwrap_or_default())]
+    ParameterNotFound {
+        parameter: ParameterName,
+        /// The node attribute the metric reads that is calculated from the parameter, if the
+        /// metric reads the parameter through one.
+        attribute: Option<Box<str>>,
+    },
     #[error("Aggregated node not found when resolving F64 metric: {aggregated_node}")]
     AggregatedNodeNotFound { aggregated_node: UnresolvedNode },
     #[error("Aggregated storage node not found when resolving F64 metric: {aggregated_node}")]
@@ -497,12 +572,20 @@ pub enum UnresolvedMetricF64 {
     NodeVolume(UnresolvedNode),
     NodeProportionalVolume(UnresolvedNode),
     NodeMaxVolume(UnresolvedNode),
+    NodeMinVolume(UnresolvedNode),
+    /// The cost of a node per unit of flow, including any virtual storage costs. See
+    /// [`crate::node::Node::get_cost`].
+    NodeCost(UnresolvedNode),
     NodeMaxFlow(UnresolvedNode),
     NodeMinFlow(UnresolvedNode),
     AggregatedNodeInFlow(UnresolvedNode),
     AggregatedNodeOutFlow(UnresolvedNode),
+    AggregatedNodeMaxFlow(UnresolvedNode),
+    AggregatedNodeMinFlow(UnresolvedNode),
     AggregatedStorageNodeVolume(UnresolvedNode),
     AggregatedStorageNodeProportionalVolume(UnresolvedNode),
+    AggregatedStorageNodeMaxVolume(UnresolvedNode),
+    AggregatedStorageNodeMinVolume(UnresolvedNode),
     EdgeFlow(UnresolvedEdge),
     MultiEdgeFlow {
         edges: Vec<UnresolvedEdge>,
@@ -519,6 +602,9 @@ pub enum UnresolvedMetricF64 {
     },
     VirtualStorageVolume(UnresolvedNode),
     VirtualStorageProportionalVolume(UnresolvedNode),
+    VirtualStorageMaxVolume(UnresolvedNode),
+    VirtualStorageMinVolume(UnresolvedNode),
+    VirtualStorageCost(UnresolvedNode),
     MultiNodeInFlow {
         nodes: Vec<UnresolvedNode>,
         name: String,
@@ -533,6 +619,88 @@ pub enum UnresolvedMetricF64 {
 }
 
 impl UnresolvedMetricF64 {
+    /// The parameter whose 'before' value this metric reads when read in the 'before' phase, if
+    /// it reads one.
+    pub fn before_parameter(&self) -> Option<&ParameterName> {
+        match self {
+            Self::ParameterValue { name, return_value } | Self::MultiParameterValue { name, return_value, .. } => {
+                match return_value {
+                    UnresolvedParameterReturnValue::Before | UnresolvedParameterReturnValue::Both => Some(name),
+                    UnresolvedParameterReturnValue::After | UnresolvedParameterReturnValue::AfterOrElseInitial => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this metric, read in the 'before' phase, has the same value throughout a
+    /// time-step: a constant, the 'before' value of a parameter, or a node attribute. Other
+    /// metrics, such as a node's volume or flow, change when the network is solved.
+    ///
+    /// A node attribute counts because it is calculated before the network is solved: see
+    /// `NetworkBuilder::calculate_attributes_before_solve`.
+    pub fn is_fixed_within_timestep(&self) -> bool {
+        self.before_parameter().is_some()
+            || matches!(
+                self,
+                Self::Constant(_)
+                    | Self::NodeMinFlow(_)
+                    | Self::NodeMaxFlow(_)
+                    | Self::NodeMinVolume(_)
+                    | Self::NodeMaxVolume(_)
+                    | Self::NodeCost(_)
+                    | Self::AggregatedNodeMinFlow(_)
+                    | Self::AggregatedNodeMaxFlow(_)
+                    | Self::AggregatedStorageNodeMinVolume(_)
+                    | Self::AggregatedStorageNodeMaxVolume(_)
+                    | Self::VirtualStorageMinVolume(_)
+                    | Self::VirtualStorageMaxVolume(_)
+                    | Self::VirtualStorageCost(_)
+            )
+    }
+
+    /// What this metric is calculated from when it is read in the 'before' phase, if that can
+    /// change within a time-step: the 'before' value of a parameter, or a node attribute that
+    /// can itself be calculated from parameters.
+    ///
+    /// Every metric whose resolution calls [`ResolutionMaps::require_attribute_parameters`]
+    /// returns that attribute here, so that an attribute calculated from it is too.
+    pub fn attribute_dependency(&self, maps: &ResolutionMaps) -> Option<AttributeDependency> {
+        if let Some(name) = self.before_parameter() {
+            return Some(AttributeDependency::Parameter(name.clone()));
+        }
+        let attribute = match self {
+            Self::NodeMinFlow(node) => DependentAttribute::NodeMinFlow(*maps.nodes.get(node)?),
+            Self::NodeMaxFlow(node) => DependentAttribute::NodeMaxFlow(*maps.nodes.get(node)?),
+            Self::NodeMinVolume(node) => DependentAttribute::NodeMinVolume(*maps.nodes.get(node)?),
+            Self::NodeMaxVolume(node) => DependentAttribute::NodeMaxVolume(*maps.nodes.get(node)?),
+            Self::NodeCost(node) => DependentAttribute::NodeCost(*maps.nodes.get(node)?),
+            Self::AggregatedNodeMinFlow(node) => {
+                DependentAttribute::AggregatedNodeMinFlow(*maps.aggregated_nodes.get(node)?)
+            }
+            Self::AggregatedNodeMaxFlow(node) => {
+                DependentAttribute::AggregatedNodeMaxFlow(*maps.aggregated_nodes.get(node)?)
+            }
+            Self::AggregatedStorageNodeMinVolume(node) => {
+                DependentAttribute::AggregatedStorageNodeMinVolume(*maps.aggregated_storage_nodes.get(node)?)
+            }
+            Self::AggregatedStorageNodeMaxVolume(node) => {
+                DependentAttribute::AggregatedStorageNodeMaxVolume(*maps.aggregated_storage_nodes.get(node)?)
+            }
+            Self::VirtualStorageMinVolume(node) => {
+                DependentAttribute::VirtualStorageMinVolume(*maps.virtual_storage_node.get(node)?)
+            }
+            Self::VirtualStorageMaxVolume(node) => {
+                DependentAttribute::VirtualStorageMaxVolume(*maps.virtual_storage_node.get(node)?)
+            }
+            Self::VirtualStorageCost(node) => {
+                DependentAttribute::VirtualStorageCost(*maps.virtual_storage_node.get(node)?)
+            }
+            _ => return None,
+        };
+        Some(AttributeDependency::Attribute(attribute))
+    }
+
     /// Create a new [`Self::ParameterValue`] variant with the given parameter name and a return
     /// value of [`UnresolvedParameterReturnValue::Before`].
     pub fn new_parameter_before<N: Into<ParameterName>>(name: N) -> Self {
@@ -652,6 +820,7 @@ impl UnresolvedMetricF64 {
                     .ok_or_else(|| MetricF64ResolutionError::NodeNotFound {
                         node: unresolved.clone(),
                     })?;
+                maps.require_attribute_parameters(DependentAttribute::NodeMaxVolume(*idx), unresolved, consumer_phase)?;
                 MetricF64::NodeMaxVolume(*idx)
             }
             UnresolvedMetricF64::NodeMaxFlow(unresolved) => {
@@ -661,6 +830,7 @@ impl UnresolvedMetricF64 {
                     .ok_or_else(|| MetricF64ResolutionError::NodeNotFound {
                         node: unresolved.clone(),
                     })?;
+                maps.require_attribute_parameters(DependentAttribute::NodeMaxFlow(*idx), unresolved, consumer_phase)?;
                 MetricF64::NodeMaxFlow(*idx)
             }
             UnresolvedMetricF64::NodeMinFlow(unresolved) => {
@@ -670,7 +840,80 @@ impl UnresolvedMetricF64 {
                     .ok_or_else(|| MetricF64ResolutionError::NodeNotFound {
                         node: unresolved.clone(),
                     })?;
+                maps.require_attribute_parameters(DependentAttribute::NodeMinFlow(*idx), unresolved, consumer_phase)?;
                 MetricF64::NodeMinFlow(*idx)
+            }
+            UnresolvedMetricF64::NodeMinVolume(unresolved) => {
+                let idx = maps
+                    .nodes
+                    .get(unresolved)
+                    .ok_or_else(|| MetricF64ResolutionError::NodeNotFound {
+                        node: unresolved.clone(),
+                    })?;
+                maps.require_attribute_parameters(DependentAttribute::NodeMinVolume(*idx), unresolved, consumer_phase)?;
+                MetricF64::NodeMinVolume(*idx)
+            }
+            UnresolvedMetricF64::NodeCost(unresolved) => {
+                let idx = maps
+                    .nodes
+                    .get(unresolved)
+                    .ok_or_else(|| MetricF64ResolutionError::NodeNotFound {
+                        node: unresolved.clone(),
+                    })?;
+                maps.require_attribute_parameters(DependentAttribute::NodeCost(*idx), unresolved, consumer_phase)?;
+                MetricF64::NodeCost(*idx)
+            }
+            UnresolvedMetricF64::AggregatedNodeMaxFlow(unresolved) => {
+                let idx = maps.aggregated_nodes.get(unresolved).ok_or_else(|| {
+                    MetricF64ResolutionError::AggregatedNodeNotFound {
+                        aggregated_node: unresolved.clone(),
+                    }
+                })?;
+                maps.require_attribute_parameters(
+                    DependentAttribute::AggregatedNodeMaxFlow(*idx),
+                    unresolved,
+                    consumer_phase,
+                )?;
+                MetricF64::AggregatedNodeMaxFlow(*idx)
+            }
+            UnresolvedMetricF64::AggregatedNodeMinFlow(unresolved) => {
+                let idx = maps.aggregated_nodes.get(unresolved).ok_or_else(|| {
+                    MetricF64ResolutionError::AggregatedNodeNotFound {
+                        aggregated_node: unresolved.clone(),
+                    }
+                })?;
+                maps.require_attribute_parameters(
+                    DependentAttribute::AggregatedNodeMinFlow(*idx),
+                    unresolved,
+                    consumer_phase,
+                )?;
+                MetricF64::AggregatedNodeMinFlow(*idx)
+            }
+            UnresolvedMetricF64::AggregatedStorageNodeMaxVolume(unresolved) => {
+                let idx = maps.aggregated_storage_nodes.get(unresolved).ok_or_else(|| {
+                    MetricF64ResolutionError::AggregatedStorageNodeNotFound {
+                        aggregated_node: unresolved.clone(),
+                    }
+                })?;
+                maps.require_attribute_parameters(
+                    DependentAttribute::AggregatedStorageNodeMaxVolume(*idx),
+                    unresolved,
+                    consumer_phase,
+                )?;
+                MetricF64::AggregatedStorageNodeMaxVolume(*idx)
+            }
+            UnresolvedMetricF64::AggregatedStorageNodeMinVolume(unresolved) => {
+                let idx = maps.aggregated_storage_nodes.get(unresolved).ok_or_else(|| {
+                    MetricF64ResolutionError::AggregatedStorageNodeNotFound {
+                        aggregated_node: unresolved.clone(),
+                    }
+                })?;
+                maps.require_attribute_parameters(
+                    DependentAttribute::AggregatedStorageNodeMinVolume(*idx),
+                    unresolved,
+                    consumer_phase,
+                )?;
+                MetricF64::AggregatedStorageNodeMinVolume(*idx)
             }
             UnresolvedMetricF64::AggregatedNodeInFlow(unresolved) => {
                 let idx = maps.aggregated_nodes.get(unresolved).ok_or_else(|| {
@@ -738,6 +981,7 @@ impl UnresolvedMetricF64 {
                         let idx = maps.parameters_u64.get(name).ok_or_else(|| {
                             MetricF64ResolutionError::ParameterNotFound {
                                 parameter: name.clone(),
+                                attribute: None,
                             }
                         })?;
 
@@ -755,6 +999,7 @@ impl UnresolvedMetricF64 {
                         .get(name)
                         .ok_or_else(|| MetricF64ResolutionError::ParameterNotFound {
                             parameter: name.clone(),
+                            attribute: None,
                         })?;
 
                 resolve_parameter_index_multi_to_metric_f64(name, idx.clone(), key, *return_value, consumer_phase)?
@@ -776,6 +1021,48 @@ impl UnresolvedMetricF64 {
                 })?;
 
                 MetricF64::VirtualStorageProportionalVolume(*idx)
+            }
+            UnresolvedMetricF64::VirtualStorageMaxVolume(unresolved) => {
+                let idx = maps.virtual_storage_node.get(unresolved).ok_or_else(|| {
+                    MetricF64ResolutionError::VirtualStorageNodeNotFound {
+                        node: unresolved.clone(),
+                    }
+                })?;
+
+                maps.require_attribute_parameters(
+                    DependentAttribute::VirtualStorageMaxVolume(*idx),
+                    unresolved,
+                    consumer_phase,
+                )?;
+                MetricF64::VirtualStorageMaxVolume(*idx)
+            }
+            UnresolvedMetricF64::VirtualStorageMinVolume(unresolved) => {
+                let idx = maps.virtual_storage_node.get(unresolved).ok_or_else(|| {
+                    MetricF64ResolutionError::VirtualStorageNodeNotFound {
+                        node: unresolved.clone(),
+                    }
+                })?;
+
+                maps.require_attribute_parameters(
+                    DependentAttribute::VirtualStorageMinVolume(*idx),
+                    unresolved,
+                    consumer_phase,
+                )?;
+                MetricF64::VirtualStorageMinVolume(*idx)
+            }
+            UnresolvedMetricF64::VirtualStorageCost(unresolved) => {
+                let idx = maps.virtual_storage_node.get(unresolved).ok_or_else(|| {
+                    MetricF64ResolutionError::VirtualStorageNodeNotFound {
+                        node: unresolved.clone(),
+                    }
+                })?;
+
+                maps.require_attribute_parameters(
+                    DependentAttribute::VirtualStorageCost(*idx),
+                    unresolved,
+                    consumer_phase,
+                )?;
+                MetricF64::VirtualStorageCost(*idx)
             }
             UnresolvedMetricF64::MultiNodeInFlow { name, nodes: indices } => {
                 let resolved = indices

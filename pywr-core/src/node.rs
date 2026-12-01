@@ -2,7 +2,7 @@ use crate::metric::{
     ConstantMetricF64Error, MetricConsumerPhase, MetricF64, MetricF64Error, MetricF64ResolutionError, SimpleMetricF64,
     SimpleMetricF64Error, UnresolvedMetricF64,
 };
-use crate::network::{EdgeIndex, Network, NodeIndex, ResolutionMaps, VirtualStorageIndex};
+use crate::network::{DependentAttribute, EdgeIndex, Network, NodeIndex, ResolutionMaps, VirtualStorageIndex};
 use crate::state::{ConstParameterValues, NetworkStateError, NodeState, SimpleParameterValues, State, StateError};
 use crate::timestep::Timestep;
 use std::fmt::{Display, Formatter};
@@ -91,6 +91,37 @@ impl NodeBuilder {
     pub fn name(&self) -> &UnresolvedNode {
         &self.name
     }
+
+    /// The metrics this node's attributes are calculated from, as the node at `index`.
+    pub(crate) fn attribute_metrics(&self, index: NodeIndex) -> Vec<(DependentAttribute, &UnresolvedMetricF64)> {
+        [
+            (DependentAttribute::NodeMinFlow(index), &self.min_flow),
+            (DependentAttribute::NodeMaxFlow(index), &self.max_flow),
+            (DependentAttribute::NodeMinVolume(index), &self.min_volume),
+            (DependentAttribute::NodeMaxVolume(index), &self.max_volume),
+            (DependentAttribute::NodeCost(index), &self.cost),
+        ]
+        .into_iter()
+        .filter_map(|(attribute, metric)| Some((attribute, metric.as_ref()?)))
+        .collect()
+    }
+
+    /// The metrics of this node's attributes that the solver reads when a time-step starts and
+    /// that can be calculated from any metric, by the attribute's name.
+    ///
+    /// The volume bounds aren't included: they must already be simple metrics, which don't change
+    /// within a time-step.
+    pub(crate) fn attribute_metrics_mut(&mut self) -> Vec<(&'static str, &mut UnresolvedMetricF64)> {
+        [
+            ("min_flow", &mut self.min_flow),
+            ("max_flow", &mut self.max_flow),
+            ("cost", &mut self.cost),
+        ]
+        .into_iter()
+        .filter_map(|(attribute, metric)| Some((attribute, metric.as_mut()?)))
+        .collect()
+    }
+
     pub fn input<N: Into<UnresolvedNode>>(name: N) -> Self {
         Self::new(name, NodeType::Input)
     }
@@ -122,13 +153,19 @@ impl NodeBuilder {
     }
 
     pub fn sub_name(&mut self, sub_name: &str) -> &mut Self {
-        self.name.sub_name = Some(sub_name.to_string());
+        self.name.set_sub_name(sub_name);
         self
     }
 
     pub fn cost(&mut self, cost: UnresolvedMetricF64) -> &mut Self {
         self.cost = Some(cost);
         self
+    }
+
+    /// Whether the node combines its own cost with the costs of the virtual storage nodes it
+    /// belongs to; see [`Self::cost_agg_func`].
+    pub fn applies_virtual_storage_costs(&self) -> bool {
+        self.cost_agg_func.is_some()
     }
 
     /// Set how the node combines its own cost with the costs of the virtual storage nodes it
@@ -469,6 +506,61 @@ impl Display for NodeType {
     }
 }
 
+/// An attribute of a single node, as read by [`CoreNodeAttribute::metric`].
+#[derive(Eq, PartialEq, Debug, Copy, Clone)]
+pub enum CoreNodeAttribute {
+    Inflow,
+    Outflow,
+    MinFlow,
+    MaxFlow,
+    Volume,
+    ProportionalVolume,
+    MinVolume,
+    MaxVolume,
+    /// The cost per unit of flow, including any virtual storage costs. See [`Node::get_cost`].
+    Cost,
+}
+
+impl CoreNodeAttribute {
+    /// The metric reading this attribute of `node`, or `None` if nodes of `node_type` do not
+    /// have it. Flow bounds belong to input, output and link nodes, and volumes to storage nodes.
+    pub fn metric(&self, node: UnresolvedNode, node_type: NodeType) -> Option<UnresolvedMetricF64> {
+        let is_storage = node_type == NodeType::Storage;
+
+        let metric = match self {
+            Self::Inflow => UnresolvedMetricF64::NodeInFlow(node),
+            Self::Outflow => UnresolvedMetricF64::NodeOutFlow(node),
+            Self::Cost => UnresolvedMetricF64::NodeCost(node),
+            Self::MinFlow if !is_storage => UnresolvedMetricF64::NodeMinFlow(node),
+            Self::MaxFlow if !is_storage => UnresolvedMetricF64::NodeMaxFlow(node),
+            Self::Volume if is_storage => UnresolvedMetricF64::NodeVolume(node),
+            Self::ProportionalVolume if is_storage => UnresolvedMetricF64::NodeProportionalVolume(node),
+            Self::MinVolume if is_storage => UnresolvedMetricF64::NodeMinVolume(node),
+            Self::MaxVolume if is_storage => UnresolvedMetricF64::NodeMaxVolume(node),
+            _ => return None,
+        };
+
+        Some(metric)
+    }
+}
+
+impl Display for CoreNodeAttribute {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        let name = match self {
+            Self::Inflow => "Inflow",
+            Self::Outflow => "Outflow",
+            Self::MinFlow => "MinFlow",
+            Self::MaxFlow => "MaxFlow",
+            Self::Volume => "Volume",
+            Self::ProportionalVolume => "ProportionalVolume",
+            Self::MinVolume => "MinVolume",
+            Self::MaxVolume => "MaxVolume",
+            Self::Cost => "Cost",
+        };
+        write!(f, "{name}")
+    }
+}
+
 /// Bounds for the flow of a node
 #[derive(Debug, Clone, Copy)]
 pub struct FlowBounds {
@@ -510,7 +602,7 @@ impl Node {
     }
 
     /// Get a node's sub_name
-    pub fn sub_name(&self) -> Option<&str> {
+    pub fn sub_name(&self) -> &str {
         match self {
             Self::Input(n) => n.meta.sub_name(),
             Self::Output(n) => n.meta.sub_name(),
@@ -520,7 +612,7 @@ impl Node {
     }
 
     /// Get a node's full name
-    pub fn full_name(&self) -> (&str, Option<&str>) {
+    pub fn full_name(&self) -> (&str, &str) {
         match self {
             Self::Input(n) => n.meta.full_name(),
             Self::Output(n) => n.meta.full_name(),
@@ -734,6 +826,21 @@ impl Node {
         }
     }
 
+    /// Return the node's cost per unit of flow, or per unit of net increase in volume for a
+    /// storage node.
+    ///
+    /// This includes the cost of any virtual storage nodes the node belongs to, aggregated with
+    /// the node's local cost. It is the full cost of the node, before it is split between the
+    /// incoming and outgoing edges of a link node.
+    pub fn get_cost(&self, network: &Network, timestep: &Timestep, state: &State) -> Result<f64, NodeError> {
+        match self {
+            Self::Input(n) => n.get_cost(network, timestep, state),
+            Self::Link(n) => n.get_cost(network, timestep, state),
+            Self::Output(n) => n.get_cost(network, timestep, state),
+            Self::Storage(n) => n.get_cost(network, timestep, state),
+        }
+    }
+
     pub fn get_outgoing_cost(&self, network: &Network, timestep: &Timestep, state: &State) -> Result<f64, NodeError> {
         match self {
             Self::Input(n) => n.get_cost(network, timestep, state),
@@ -753,49 +860,47 @@ impl Node {
     }
 }
 
-/// Metadata for a node without its index.
+/// The name of a node, aggregated node or virtual storage node without its index.
+///
+/// The name is that of the model component that adds the node, and the sub-name tells apart the
+/// nodes it adds. Both are required, so a node's full name (e.g. `reservoir[spill]`) is never
+/// just the name of the component that adds it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct UnresolvedNode {
     name: String,
-    sub_name: Option<String>,
+    sub_name: String,
 }
 
-impl From<&str> for UnresolvedNode {
-    fn from(name: &str) -> Self {
-        Self {
-            name: name.to_string(),
-            sub_name: None,
-        }
+impl From<(&str, &str)> for UnresolvedNode {
+    fn from((name, sub_name): (&str, &str)) -> Self {
+        Self::new(name, sub_name)
     }
 }
 
 impl UnresolvedNode {
-    pub fn new(name: &str, sub_name: Option<&str>) -> Self {
+    pub fn new(name: &str, sub_name: &str) -> Self {
         Self {
             name: name.to_string(),
-            sub_name: sub_name.map(|s| s.to_string()),
+            sub_name: sub_name.to_string(),
         }
     }
 
-    pub fn set_sub_name(&mut self, sub_name: Option<&str>) {
-        self.sub_name = sub_name.map(|s| s.to_string());
+    pub fn set_sub_name(&mut self, sub_name: &str) {
+        self.sub_name = sub_name.to_string();
     }
 
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    pub fn sub_name(&self) -> Option<&str> {
-        self.sub_name.as_deref()
+    pub fn sub_name(&self) -> &str {
+        &self.sub_name
     }
 }
 
 impl Display for UnresolvedNode {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        match &self.sub_name {
-            Some(sub) => write!(f, "{}[{}]", self.name, sub),
-            None => write!(f, "{}", self.name),
-        }
+        write!(f, "{}[{}]", self.name, self.sub_name)
     }
 }
 
@@ -804,7 +909,7 @@ impl Display for UnresolvedNode {
 pub struct NodeMeta<T> {
     index: T,
     name: String,
-    sub_name: Option<String>,
+    sub_name: String,
 }
 
 impl<T> NodeMeta<T> {
@@ -827,10 +932,10 @@ where
     pub fn name(&self) -> &str {
         self.name.as_str()
     }
-    pub fn sub_name(&self) -> Option<&str> {
-        self.sub_name.as_deref()
+    pub fn sub_name(&self) -> &str {
+        self.sub_name.as_str()
     }
-    pub fn full_name(&self) -> (&str, Option<&str>) {
+    pub fn full_name(&self) -> (&str, &str) {
         (self.name(), self.sub_name())
     }
 }

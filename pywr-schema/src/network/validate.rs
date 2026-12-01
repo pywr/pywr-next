@@ -959,9 +959,9 @@ mod tests {
         assert_eq!(
             messages,
             vec![
-                "The node `supply` reads the attribute `Inflow` of the `Storage` node `store`, but nodes of its type do not have it. Their attributes are: `Volume`, `ProportionalVolume`, `MaxVolume`.",
-                "The parameter `total` reads the attribute `Volume` of the `Link` node `link`, but nodes of its type do not have it. Their attributes are: `Inflow`, `Outflow`.",
-                "The parameter `total` reads the attribute `Inflow` of the `VirtualStorage` virtual node `licence`, but nodes of its type do not have it. Their attributes are: `Volume`, `ProportionalVolume`.",
+                "The node `supply` reads the attribute `Inflow` of the `Storage` node `store`, but nodes of its type do not have it. Their attributes are: `Volume`, `ProportionalVolume`, `MaxVolume`, `MinVolume`, `Cost`.",
+                "The parameter `total` reads the attribute `Volume` of the `Link` node `link`, but nodes of its type do not have it. Their attributes are: `Inflow`, `Outflow`, `MinFlow`, `Cost`.",
+                "The parameter `total` reads the attribute `Inflow` of the `VirtualStorage` virtual node `licence`, but nodes of its type do not have it. Their attributes are: `Volume`, `ProportionalVolume`, `MinVolume`.",
             ]
         );
     }
@@ -1372,9 +1372,9 @@ mod tests {
                     { "meta": { "name": "shared" }, "type": "Placeholder" }
                 ],
                 "metric_sets": [
-                    { "meta": { "name": "ms" }, "filters": { "all_nodes": true } },
-                    { "meta": { "name": "ms" }, "filters": { "all_virtual_nodes": true } },
-                    { "meta": { "name": "shared" }, "filters": { "all_nodes": true } }
+                    { "meta": { "name": "ms" }, "filters": { "all_nodes": "Default" } },
+                    { "meta": { "name": "ms" }, "filters": { "all_virtual_nodes": "Default" } },
+                    { "meta": { "name": "shared" }, "filters": { "all_nodes": "Default" } }
                 ]
             }
             "#,

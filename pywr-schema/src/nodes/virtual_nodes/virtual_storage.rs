@@ -4,6 +4,8 @@ use crate::metric::{Metric, NodeComponentReference};
 #[cfg(feature = "core")]
 use crate::network::LoadArgs;
 use crate::nodes::NodeMeta;
+#[cfg(feature = "core")]
+use crate::nodes::attributes::field_not_set;
 use crate::nodes::core::StorageInitialVolume;
 #[cfg(feature = "core")]
 use crate::nodes::{NodeAttribute, VirtualNode};
@@ -30,6 +32,7 @@ use pywr_v1_schema::nodes::{
 };
 use schemars::JsonSchema;
 use std::num::{NonZeroU8, NonZeroUsize};
+use strum::IntoEnumIterator;
 use strum_macros::{Display, EnumDiscriminants, EnumIter, EnumString, IntoStaticStr};
 
 // This macro generates a subset enum for the `VirtualStorageNode` attributes.
@@ -38,6 +41,9 @@ node_attribute_subset_enum! {
     pub enum VirtualStorageNodeAttribute {
         Volume,
         ProportionalVolume,
+        MaxVolume,
+        MinVolume,
+        Cost,
     }
 }
 
@@ -333,6 +339,18 @@ impl VirtualStorageNode {
         Self::DEFAULT_ATTRIBUTE
     }
 
+    /// The attributes this node offers; `MaxVolume` requires `max_volume` to be set.
+    pub fn available_attributes(&self) -> Vec<VirtualStorageNodeAttribute> {
+        VirtualStorageNodeAttribute::iter()
+            .filter(|attr| match attr {
+                VirtualStorageNodeAttribute::MaxVolume => self.max_volume.is_some(),
+                // A cost without an aggregation is ignored, so there is no cost to read.
+                VirtualStorageNodeAttribute::Cost => self.cost.is_some() && self.cost_aggregation.is_some(),
+                _ => true,
+            })
+            .collect()
+    }
+
     pub fn validate(&self) -> Result<(), Vec<VirtualNodeProblem>> {
         let mut problems = Vec::new();
 
@@ -355,6 +373,10 @@ impl VirtualStorageNode {
 
 #[cfg(feature = "core")]
 impl VirtualStorageNode {
+    /// The pywr-core virtual storage node this node adds.
+    fn core_node(&self) -> UnresolvedNode {
+        UnresolvedNode::new(&self.meta.name, "virtual_storage")
+    }
     /// This returns the node indices for flow constraints based on the nodes referenced in this virtual storage node.
     ///
     /// Note that this is a private function, as it is not supported using this node itself
@@ -397,7 +419,7 @@ impl VirtualStorageNode {
                     .node_builder(&core_node)
                     .ok_or_else(|| SchemaError::CoreNodeNotFound {
                         name: core_node.name().to_string(),
-                        sub_name: core_node.sub_name().map(str::to_string),
+                        sub_name: core_node.sub_name().to_string(),
                     })?;
 
                 if let Err(source) = node_builder.cost_agg_func(aggregation.into()) {
@@ -472,7 +494,7 @@ impl VirtualStorageNode {
         };
 
         let mut builder = VirtualStorageNodeBuilder::new(
-            self.meta.name.as_str(),
+            self.core_node(),
             &nodes,
             &factors,
             self.initial_volume.into(),
@@ -531,12 +553,28 @@ impl VirtualStorageNode {
             None => Self::DEFAULT_ATTRIBUTE,
         };
 
-        let name = UnresolvedNode::new(self.meta.name.as_str(), None);
+        let name = self.core_node();
 
         let metric = match attr {
             VirtualStorageNodeAttribute::Volume => UnresolvedMetricF64::VirtualStorageVolume(name),
             VirtualStorageNodeAttribute::ProportionalVolume => {
                 UnresolvedMetricF64::VirtualStorageProportionalVolume(name)
+            }
+            VirtualStorageNodeAttribute::MaxVolume => {
+                if self.max_volume.is_none() {
+                    return Err(field_not_set(attr, &self.meta.name, "max_volume"));
+                }
+                UnresolvedMetricF64::VirtualStorageMaxVolume(name)
+            }
+            VirtualStorageNodeAttribute::MinVolume => UnresolvedMetricF64::VirtualStorageMinVolume(name),
+            VirtualStorageNodeAttribute::Cost => {
+                if self.cost.is_none() {
+                    return Err(field_not_set(attr, &self.meta.name, "cost"));
+                }
+                if self.cost_aggregation.is_none() {
+                    return Err(field_not_set(attr, &self.meta.name, "cost_aggregation"));
+                }
+                UnresolvedMetricF64::VirtualStorageCost(name)
             }
         };
 

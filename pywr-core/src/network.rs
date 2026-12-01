@@ -4,15 +4,15 @@ use crate::aggregated_storage_node::{
 };
 use crate::clock::Instant;
 use crate::edge::Edge;
-use crate::metric::CalculationPhase;
+use crate::metric::{CalculationPhase, MetricConsumerPhase, MetricF64ResolutionError, UnresolvedMetricF64};
 use crate::models::{ModelDomain, MultiNetworkTransferIndex, RunMetadata};
 use crate::node::{Node, NodeBuilder, NodeBuilderError, NodeError, UnresolvedNode};
 use crate::parameters::{
-    GeneralParameterIndex, GeneralParameterType, ParameterCollection, ParameterCollectionBuilder,
-    ParameterCollectionBuilderError, ParameterCollectionConstCalculationError, ParameterCollectionError,
-    ParameterCollectionGeneralCalculationError, ParameterCollectionIdMismatchError, ParameterCollectionSetupError,
-    ParameterCollectionSimpleCalculationError, ParameterIndex, ParameterName, ParameterStates, ParameterTiming,
-    ParameterTimings, VariableConfig,
+    BeforeMetricParameterBuilder, GeneralParameterIndex, GeneralParameterType, ParameterCollection,
+    ParameterCollectionBuilder, ParameterCollectionBuilderError, ParameterCollectionConstCalculationError,
+    ParameterCollectionError, ParameterCollectionGeneralCalculationError, ParameterCollectionIdMismatchError,
+    ParameterCollectionSetupError, ParameterCollectionSimpleCalculationError, ParameterIndex, ParameterName,
+    ParameterStates, ParameterTiming, ParameterTimings, VariableConfig,
 };
 use crate::recorders::{
     MetricSet, MetricSetBuilder, MetricSetBuilderError, MetricSetSaveError, MetricSetState, RecorderAggregationError,
@@ -354,17 +354,19 @@ pub enum NetworkStepError {
     SimpleParameterCalculationError(#[from] ParameterCollectionSimpleCalculationError),
     #[error("Node index not found: {0}")]
     NodeIndexNotFound(NodeIndex),
-    #[error("Error performing `before` method on node `{name}`.")]
+    #[error("Error performing `before` method on node `{name}` and sub-name `{sub_name}`.")]
     NodeBeforeError {
         name: String,
+        sub_name: String,
         #[source]
         source: NodeError,
     },
     #[error("Virtual storage index not found: {0}")]
     VirtualStorageIndexNotFound(VirtualStorageIndex),
-    #[error("Error performing `before` method on virtual storage `{name}`.")]
+    #[error("Error performing `before` method on virtual storage `{name}` and sub-name `{sub_name}`.")]
     VirtualStorageBeforeError {
         name: String,
+        sub_name: String,
         #[source]
         source: VirtualStorageError,
     },
@@ -424,27 +426,20 @@ pub enum NetworkSolverSetupError {
 
 #[derive(Error, Debug)]
 pub enum NetworkError {
-    #[error("Node with name `{name}` and sub-name `{}` not found", .sub_name.as_deref().unwrap_or("None"))]
-    NodeNotFound { name: String, sub_name: Option<String> },
+    #[error("Node with name `{name}` and sub-name `{sub_name}` not found")]
+    NodeNotFound { name: String, sub_name: String },
     #[error("Node with index `{index}` not found")]
     NodeIndexNotFound { index: NodeIndex },
-    #[error("Error setting attribute `{attribute}` for node `{name}` and sub-name `{}`.", .sub_name.as_deref().unwrap_or("None"))]
+    #[error("Error setting attribute `{attribute}` for node `{name}` and sub-name `{sub_name}`.")]
     NodeSetAttributeError {
         name: String,
-        sub_name: Option<String>,
+        sub_name: String,
         attribute: String,
         #[source]
         source: Box<NodeError>,
     },
-    #[error("Node with name `{name}` and sub-name `{}` already exists.", .sub_name.as_deref().unwrap_or("None"))]
-    NodeAlreadyExists { name: String, sub_name: Option<String> },
-    #[error("Error on node `{name}`.")]
-    NodeError {
-        name: String,
-        sub_name: Option<String>,
-        #[source]
-        source: Box<NodeError>,
-    },
+    #[error("Node with name `{name}` and sub-name `{sub_name}` already exists.")]
+    NodeAlreadyExists { name: String, sub_name: String },
     #[error("Error in parameter collection.")]
     ParameterCollectionError(#[from] ParameterCollectionError),
     #[error("Metric set `{0}` already exists")]
@@ -590,6 +585,12 @@ impl Network {
                 .with_inter_network_transfers(num_inter_network_transfers);
 
             let mut state = state_builder.build();
+            // A metric can read this state before the network calculates its first time-step,
+            // such as a transfer to an earlier network in a multi-network model. It reads the
+            // initial values, at the first time-step.
+            if let Some(first) = timesteps.first() {
+                state.set_timestep(*first);
+            }
 
             let mut internal_states = ParameterStates::from_collection(&self.parameters, timesteps, scenario_index)?;
 
@@ -986,6 +987,7 @@ impl Network {
         timings: Option<&mut ComponentTimings>,
     ) -> Result<(), NetworkStepError> {
         state.set_calculation_phase(CalculationPhase::Before);
+        state.set_timestep(*timestep);
         // TODO reset parameter state to zero
 
         // First we update the simple parameters
@@ -997,6 +999,7 @@ impl Network {
             n.before(timestep, state)
                 .map_err(|source| NetworkStepError::NodeBeforeError {
                     name: n.name().to_string(),
+                    sub_name: n.sub_name().to_string(),
                     source,
                 })?;
         }
@@ -1005,6 +1008,7 @@ impl Network {
             vs.before(timestep, state)
                 .map_err(|source| NetworkStepError::VirtualStorageBeforeError {
                     name: vs.name().to_string(),
+                    sub_name: vs.sub_name().to_string(),
                     source,
                 })?;
         }
@@ -1116,7 +1120,7 @@ impl Network {
             .map(|edge| edge.index())
     }
     /// Get a Node from a node's name
-    pub fn get_node_index_by_name(&self, name: &str, sub_name: Option<&str>) -> Option<NodeIndex> {
+    pub fn get_node_index_by_name(&self, name: &str, sub_name: &str) -> Option<NodeIndex> {
         self.get_node_by_name(name, sub_name).map(|n| n.index())
     }
 
@@ -1131,12 +1135,12 @@ impl Network {
     }
 
     /// Get a Node from a node's name
-    pub fn get_node_by_name(&self, name: &str, sub_name: Option<&str>) -> Option<&Node> {
+    pub fn get_node_by_name(&self, name: &str, sub_name: &str) -> Option<&Node> {
         self.nodes.iter().find(|&n| n.full_name() == (name, sub_name))
     }
 
     /// Get a NodeIndex from a node's name
-    pub fn get_mut_node_by_name(&mut self, name: &str, sub_name: Option<&str>) -> Option<&mut Node> {
+    pub fn get_mut_node_by_name(&mut self, name: &str, sub_name: &str) -> Option<&mut Node> {
         self.nodes.iter_mut().find(|n| n.full_name() == (name, sub_name))
     }
 
@@ -1146,24 +1150,20 @@ impl Network {
     }
 
     /// Get a `AggregatedNode` from a node's name
-    pub fn get_aggregated_node_by_name(&self, name: &str, sub_name: Option<&str>) -> Option<&AggregatedNode> {
+    pub fn get_aggregated_node_by_name(&self, name: &str, sub_name: &str) -> Option<&AggregatedNode> {
         self.aggregated_nodes
             .iter()
             .find(|&n| n.full_name() == (name, sub_name))
     }
 
-    pub fn get_mut_aggregated_node_by_name(
-        &mut self,
-        name: &str,
-        sub_name: Option<&str>,
-    ) -> Option<&mut AggregatedNode> {
+    pub fn get_mut_aggregated_node_by_name(&mut self, name: &str, sub_name: &str) -> Option<&mut AggregatedNode> {
         self.aggregated_nodes
             .iter_mut()
             .find(|n| n.full_name() == (name, sub_name))
     }
 
     /// Get a `AggregatedNodeIndex` from a node's name
-    pub fn get_aggregated_node_index_by_name(&self, name: &str, sub_name: Option<&str>) -> Option<AggregatedNodeIndex> {
+    pub fn get_aggregated_node_index_by_name(&self, name: &str, sub_name: &str) -> Option<AggregatedNodeIndex> {
         self.get_aggregated_node_by_name(name, sub_name).map(|n| n.index())
     }
 
@@ -1173,11 +1173,7 @@ impl Network {
     }
 
     /// Get a `&AggregatedStorageNode` from a node's name
-    pub fn get_aggregated_storage_node_by_name(
-        &self,
-        name: &str,
-        sub_name: Option<&str>,
-    ) -> Option<&AggregatedStorageNode> {
+    pub fn get_aggregated_storage_node_by_name(&self, name: &str, sub_name: &str) -> Option<&AggregatedStorageNode> {
         self.aggregated_storage_nodes
             .iter()
             .find(|&n| n.full_name() == (name, sub_name))
@@ -1187,7 +1183,7 @@ impl Network {
     pub fn get_aggregated_storage_node_index_by_name(
         &self,
         name: &str,
-        sub_name: Option<&str>,
+        sub_name: &str,
     ) -> Option<AggregatedStorageNodeIndex> {
         self.get_aggregated_storage_node_by_name(name, sub_name)
             .map(|n| n.index())
@@ -1196,7 +1192,7 @@ impl Network {
     pub fn get_mut_aggregated_storage_node_by_name(
         &mut self,
         name: &str,
-        sub_name: Option<&str>,
+        sub_name: &str,
     ) -> Option<&mut AggregatedStorageNode> {
         self.aggregated_storage_nodes
             .iter_mut()
@@ -1209,7 +1205,7 @@ impl Network {
     }
 
     /// Get a `VirtualStorageNode` from a node's name
-    pub fn get_virtual_storage_node_by_name(&self, name: &str, sub_name: Option<&str>) -> Option<&VirtualStorageNode> {
+    pub fn get_virtual_storage_node_by_name(&self, name: &str, sub_name: &str) -> Option<&VirtualStorageNode> {
         self.virtual_storage_nodes
             .iter()
             .find(|&n| n.full_name() == (name, sub_name))
@@ -1219,7 +1215,7 @@ impl Network {
     pub fn get_mut_virtual_storage_node_by_name(
         &mut self,
         name: &str,
-        sub_name: Option<&str>,
+        sub_name: &str,
     ) -> Option<&mut VirtualStorageNode> {
         self.virtual_storage_nodes
             .iter_mut()
@@ -1227,11 +1223,7 @@ impl Network {
     }
 
     /// Get a `VirtualStorageNode` from a node's name
-    pub fn get_virtual_storage_node_index_by_name(
-        &self,
-        name: &str,
-        sub_name: Option<&str>,
-    ) -> Option<VirtualStorageIndex> {
+    pub fn get_virtual_storage_node_index_by_name(&self, name: &str, sub_name: &str) -> Option<VirtualStorageIndex> {
         self.get_virtual_storage_node_by_name(name, sub_name).map(|n| n.index())
     }
 
@@ -1607,7 +1599,7 @@ impl Display for EdgeIndex {
     }
 }
 
-#[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Debug)]
+#[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Debug)]
 pub struct AggregatedNodeIndex(usize);
 
 impl Deref for AggregatedNodeIndex {
@@ -1624,7 +1616,7 @@ impl Display for AggregatedNodeIndex {
     }
 }
 
-#[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Debug)]
+#[derive(Copy, Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Debug)]
 pub struct AggregatedStorageNodeIndex(usize);
 
 impl Deref for AggregatedStorageNodeIndex {
@@ -1734,6 +1726,9 @@ pub struct ResolutionMaps {
     pub inter_network_transfers: HashMap<String, MultiNetworkTransferIndex>,
     /// The index associated wit heach metric set
     pub metric_sets: HashMap<String, MetricSetIndex>,
+    /// The parameters each node attribute is calculated from, directly or through other
+    /// attributes.
+    pub attribute_parameters: HashMap<DependentAttribute, Vec<ParameterName>>,
 }
 
 impl ResolutionMaps {
@@ -1753,8 +1748,141 @@ impl ResolutionMaps {
             domain,
             inter_network_transfers: Default::default(),
             metric_sets: Default::default(),
+            attribute_parameters: Default::default(),
         }
     }
+
+    /// Check that every parameter that a node attribute is calculated from has been built.
+    ///
+    /// A metric that reads a node's constraint or cost calls this as it resolves. Otherwise a
+    /// parameter reading the metric in the 'before' phase could be built, and so calculated,
+    /// before the parameter that sets the constraint, and would read that parameter's value from
+    /// the previous time-step. Returning [`MetricF64ResolutionError::ParameterNotFound`] makes the
+    /// reading parameter wait. A consumer in the 'after' phase reads the attribute once every
+    /// 'before' value is calculated, so it does not wait.
+    ///
+    /// `node` names the node in the error.
+    pub fn require_attribute_parameters(
+        &self,
+        attribute: DependentAttribute,
+        node: &UnresolvedNode,
+        consumer_phase: MetricConsumerPhase,
+    ) -> Result<(), MetricF64ResolutionError> {
+        if consumer_phase == MetricConsumerPhase::After {
+            return Ok(());
+        }
+        for name in self.attribute_parameters.get(&attribute).into_iter().flatten() {
+            if !self.parameters_f64.contains_key(name)
+                && !self.parameters_u64.contains_key(name)
+                && !self.parameters_multi.contains_key(name)
+            {
+                return Err(MetricF64ResolutionError::ParameterNotFound {
+                    parameter: name.clone(),
+                    attribute: Some(attribute.describe(node).into()),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The sub-name of the parameters that [`NetworkBuilder`] adds to calculate a node attribute
+/// before the network is solved.
+const BEFORE_SOLVE_SUB_NAME: &str = "before-solve";
+
+/// An attribute of a node that can be calculated from the 'before' values of parameters.
+///
+/// A virtual storage node's cost is a dependent attribute even where it can't be read, since a
+/// node's cost can be calculated from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DependentAttribute {
+    NodeMinFlow(NodeIndex),
+    NodeMaxFlow(NodeIndex),
+    NodeMinVolume(NodeIndex),
+    NodeMaxVolume(NodeIndex),
+    NodeCost(NodeIndex),
+    AggregatedNodeMinFlow(AggregatedNodeIndex),
+    AggregatedNodeMaxFlow(AggregatedNodeIndex),
+    AggregatedStorageNodeMinVolume(AggregatedStorageNodeIndex),
+    AggregatedStorageNodeMaxVolume(AggregatedStorageNodeIndex),
+    VirtualStorageMinVolume(VirtualStorageIndex),
+    VirtualStorageMaxVolume(VirtualStorageIndex),
+    VirtualStorageCost(VirtualStorageIndex),
+}
+
+impl DependentAttribute {
+    /// Describe the attribute of `node`, which this attribute belongs to, for an error message.
+    fn describe(&self, node: &UnresolvedNode) -> String {
+        let (attribute, kind) = match self {
+            Self::NodeMinFlow(_) => ("MinFlow", "node"),
+            Self::NodeMaxFlow(_) => ("MaxFlow", "node"),
+            Self::NodeMinVolume(_) => ("MinVolume", "node"),
+            Self::NodeMaxVolume(_) => ("MaxVolume", "node"),
+            Self::NodeCost(_) => ("Cost", "node"),
+            Self::AggregatedNodeMinFlow(_) => ("MinFlow", "aggregated node"),
+            Self::AggregatedNodeMaxFlow(_) => ("MaxFlow", "aggregated node"),
+            Self::AggregatedStorageNodeMinVolume(_) => ("MinVolume", "aggregated storage node"),
+            Self::AggregatedStorageNodeMaxVolume(_) => ("MaxVolume", "aggregated storage node"),
+            Self::VirtualStorageMinVolume(_) => ("MinVolume", "virtual storage node"),
+            Self::VirtualStorageMaxVolume(_) => ("MaxVolume", "virtual storage node"),
+            Self::VirtualStorageCost(_) => ("Cost", "virtual storage node"),
+        };
+        format!("{attribute} of {kind} `{node}`")
+    }
+}
+
+/// What a [`DependentAttribute`] is directly calculated from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AttributeDependency {
+    /// The 'before' value of a parameter.
+    Parameter(ParameterName),
+    /// Another attribute, which may itself be calculated from parameters.
+    Attribute(DependentAttribute),
+}
+
+/// Find every parameter each attribute is calculated from, directly or through other attributes.
+///
+/// An attribute calculated from itself, through other attributes, can't be evaluated, so this
+/// returns that cycle as the error, starting and ending with the same attribute.
+fn flatten_attribute_dependencies(
+    direct: &HashMap<DependentAttribute, Vec<AttributeDependency>>,
+) -> Result<HashMap<DependentAttribute, Vec<ParameterName>>, Vec<DependentAttribute>> {
+    fn visit(
+        attribute: DependentAttribute,
+        direct: &HashMap<DependentAttribute, Vec<AttributeDependency>>,
+        path: &mut Vec<DependentAttribute>,
+        flattened: &mut HashMap<DependentAttribute, Vec<ParameterName>>,
+    ) -> Result<Vec<ParameterName>, Vec<DependentAttribute>> {
+        if let Some(parameters) = flattened.get(&attribute) {
+            return Ok(parameters.clone());
+        }
+        if let Some(start) = path.iter().position(|a| *a == attribute) {
+            let mut cycle = path[start..].to_vec();
+            cycle.push(attribute);
+            return Err(cycle);
+        }
+        path.push(attribute);
+        let mut parameters = Vec::new();
+        for dependency in direct.get(&attribute).into_iter().flatten() {
+            match dependency {
+                AttributeDependency::Parameter(name) => parameters.push(name.clone()),
+                AttributeDependency::Attribute(other) => {
+                    parameters.extend(visit(*other, direct, path, flattened)?);
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        parameters.retain(|name| seen.insert(name.clone()));
+        path.pop();
+        flattened.insert(attribute, parameters.clone());
+        Ok(parameters)
+    }
+
+    let mut flattened = HashMap::new();
+    for attribute in direct.keys() {
+        visit(*attribute, direct, &mut Vec::new(), &mut flattened)?;
+    }
+    Ok(flattened)
 }
 
 type NodeEdgeMap = HashMap<NodeIndex, Vec<EdgeIndex>>;
@@ -1762,6 +1890,8 @@ type NodeEdgeMap = HashMap<NodeIndex, Vec<EdgeIndex>>;
 /// Errors returned by [`NetworkBuilder`]
 #[derive(Debug, Error)]
 pub enum NetworkBuildError {
+    #[error("A node attribute is calculated from itself, so it can't be evaluated: {cycle}.")]
+    CircularAttributeReference { cycle: String },
     #[error("Duplicate node names found: {name}")]
     DuplicateNodeName { name: UnresolvedNode },
     #[error("Duplicate parameter names found: {name}")]
@@ -2070,7 +2200,7 @@ impl NetworkBuilder {
         let virtual_storage_associated_nodes = self.node_associated_vs_nodes(&nodes)?;
         let metric_sets = self.metric_set_map()?;
 
-        Ok(ResolutionMaps {
+        let mut maps = ResolutionMaps {
             nodes,
             incoming_edges,
             outgoing_edges,
@@ -2086,15 +2216,156 @@ impl NetworkBuilder {
             domain: domain.clone(), // TODO can this clone be removed; needs tying to the lifetime of the reference in `build`.
             inter_network_transfers: inter_network_transfer_map.clone(),
             metric_sets,
+            attribute_parameters: Default::default(),
+        };
+        maps.attribute_parameters = self.attribute_parameters(&maps)?;
+        Ok(maps)
+    }
+
+    /// Find the parameters each node attribute is calculated from.
+    fn attribute_parameters(
+        &self,
+        maps: &ResolutionMaps,
+    ) -> Result<HashMap<DependentAttribute, Vec<ParameterName>>, NetworkBuildError> {
+        let mut direct: HashMap<DependentAttribute, Vec<AttributeDependency>> = HashMap::new();
+        let mut add = |attribute: DependentAttribute, dependency: Option<AttributeDependency>| {
+            direct.entry(attribute).or_default().extend(dependency);
+        };
+        for (i, node) in self.nodes.iter().enumerate() {
+            for (attribute, metric) in node.attribute_metrics(NodeIndex(i)) {
+                add(attribute, metric.attribute_dependency(maps));
+            }
+        }
+        for (i, node) in self.aggregated_nodes.iter().enumerate() {
+            for (attribute, metric) in node.attribute_metrics(AggregatedNodeIndex(i)) {
+                add(attribute, metric.attribute_dependency(maps));
+            }
+        }
+        // An aggregated storage node's volume bounds are the sums of its members'.
+        for (i, node) in self.aggregated_storage_nodes.iter().enumerate() {
+            let index = AggregatedStorageNodeIndex(i);
+            for member in node.nodes().iter().filter_map(|name| maps.nodes.get(name)) {
+                add(
+                    DependentAttribute::AggregatedStorageNodeMinVolume(index),
+                    Some(AttributeDependency::Attribute(DependentAttribute::NodeMinVolume(
+                        *member,
+                    ))),
+                );
+                add(
+                    DependentAttribute::AggregatedStorageNodeMaxVolume(index),
+                    Some(AttributeDependency::Attribute(DependentAttribute::NodeMaxVolume(
+                        *member,
+                    ))),
+                );
+            }
+        }
+        for (i, node) in self.virtual_storage_nodes.iter().enumerate() {
+            for (attribute, metric) in node.attribute_metrics(VirtualStorageIndex(i)) {
+                add(attribute, metric.attribute_dependency(maps));
+            }
+        }
+        // A node with a cost aggregation includes in its cost the cost of each virtual storage
+        // node it belongs to with a non-zero factor.
+        for (node, vs_nodes) in &maps.virtual_storage_associated_nodes {
+            if !self
+                .nodes
+                .get(**node)
+                .is_some_and(|n| n.applies_virtual_storage_costs())
+            {
+                continue;
+            }
+            for (vs, _) in vs_nodes.iter().filter(|(_, factor)| *factor != 0.0) {
+                add(
+                    DependentAttribute::NodeCost(*node),
+                    Some(AttributeDependency::Attribute(DependentAttribute::VirtualStorageCost(
+                        *vs,
+                    ))),
+                );
+            }
+        }
+        flatten_attribute_dependencies(&direct).map_err(|cycle| NetworkBuildError::CircularAttributeReference {
+            cycle: self.describe_attribute_cycle(&cycle),
         })
+    }
+
+    /// Describe a cycle of attributes, such as "the Cost of node `a` is calculated from the Cost
+    /// of virtual storage node `b`, which is calculated from the Cost of node `a`".
+    fn describe_attribute_cycle(&self, cycle: &[DependentAttribute]) -> String {
+        let describe = |attribute: &DependentAttribute| {
+            let node = match attribute {
+                DependentAttribute::NodeMinFlow(i)
+                | DependentAttribute::NodeMaxFlow(i)
+                | DependentAttribute::NodeMinVolume(i)
+                | DependentAttribute::NodeMaxVolume(i)
+                | DependentAttribute::NodeCost(i) => self.nodes.get(i.0).map(|n| n.name()),
+                DependentAttribute::AggregatedNodeMinFlow(i) | DependentAttribute::AggregatedNodeMaxFlow(i) => {
+                    self.aggregated_nodes.get(i.0).map(|n| n.name())
+                }
+                DependentAttribute::AggregatedStorageNodeMinVolume(i)
+                | DependentAttribute::AggregatedStorageNodeMaxVolume(i) => {
+                    self.aggregated_storage_nodes.get(i.0).map(|n| n.name())
+                }
+                DependentAttribute::VirtualStorageMinVolume(i)
+                | DependentAttribute::VirtualStorageMaxVolume(i)
+                | DependentAttribute::VirtualStorageCost(i) => self.virtual_storage_nodes.get(i.0).map(|n| n.name()),
+            };
+            match node {
+                Some(node) => attribute.describe(node),
+                None => format!("{attribute:?}"),
+            }
+        };
+        let mut description = String::new();
+        for (i, attribute) in cycle.iter().enumerate() {
+            description.push_str(match i {
+                0 => "the ",
+                1 => " is calculated from the ",
+                _ => ", which is calculated from the ",
+            });
+            description.push_str(&describe(attribute));
+        }
+        description
+    }
+
+    /// Calculate each node attribute that is set directly from a metric that can change within a
+    /// time-step, such as a storage node's volume, from a [`BeforeMetricParameter`] instead.
+    ///
+    /// The solver reads the attribute before the network is solved. Without the parameter,
+    /// anything that reads it afterwards, such as a recorder, would calculate it again from the
+    /// updated state and get a different value from the one the solver used.
+    ///
+    /// [`BeforeMetricParameter`]: crate::parameters::BeforeMetricParameter
+    fn calculate_attributes_before_solve(&mut self) {
+        let parameters = &mut self.parameters;
+        let mut calculate_before_solve = |parent: String, attributes: Vec<(&str, &mut UnresolvedMetricF64)>| {
+            for (attribute, metric) in attributes {
+                if metric.is_fixed_within_timestep() {
+                    continue;
+                }
+                // The sub-name keeps it apart from any parameter the model adds to the node.
+                let name = ParameterName::new_with_subname(attribute, Some(BEFORE_SOLVE_SUB_NAME), Some(&parent));
+                let original = std::mem::replace(metric, UnresolvedMetricF64::new_parameter_before(name.clone()));
+                parameters.f64(Box::new(BeforeMetricParameterBuilder::new(name, original)));
+            }
+        };
+        for node in self.nodes.iter_mut() {
+            calculate_before_solve(node.name().to_string(), node.attribute_metrics_mut());
+        }
+        for node in self.aggregated_nodes.iter_mut() {
+            calculate_before_solve(node.name().to_string(), node.attribute_metrics_mut());
+        }
+        for node in self.virtual_storage_nodes.iter_mut() {
+            calculate_before_solve(node.name().to_string(), node.attribute_metrics_mut());
+        }
     }
 
     /// Build the network.
     pub fn build(
-        self,
+        mut self,
         domain: &ModelDomain,
         inter_network_transfer_map: &HashMap<String, MultiNetworkTransferIndex>,
     ) -> Result<(Network, ResolutionMaps), NetworkBuildError> {
+        self.calculate_attributes_before_solve();
+
         // Resolution map
         let mut resolution_map = self.build_resolution_map(domain, inter_network_transfer_map)?;
 
@@ -2188,7 +2459,7 @@ impl NetworkBuilder {
         let mut metric_sets = Vec::with_capacity(nodes.len());
         for metric_set_builder in self.metric_sets {
             let name = metric_set_builder.name().to_string();
-            let metric_set = metric_set_builder.build(&resolution_map).map_err(|source| {
+            let metric_set = metric_set_builder.build(&resolution_map, &nodes).map_err(|source| {
                 NetworkBuildError::MetricSetBuilderError {
                     name,
                     source: Box::new(source),
@@ -2259,20 +2530,20 @@ mod tests {
         let mut builder = NetworkBuilder::default();
 
         builder
-            .node(NodeBuilder::input("input"))
-            .node(NodeBuilder::link("link"))
-            .node(NodeBuilder::output("output"));
+            .node(NodeBuilder::input(("input", "input")))
+            .node(NodeBuilder::link(("link", "link")))
+            .node(NodeBuilder::output(("output", "output")));
 
-        builder.connect("input", "link");
-        builder.connect("link", "output");
+        builder.connect(("input", "input"), ("link", "link"));
+        builder.connect(("link", "link"), ("output", "output"));
 
         let domain = default_domain();
         let (network, _) = builder.build(&domain, &HashMap::new()).unwrap();
 
         // Now assert the internal structure is as expected.
-        let input_node = network.get_node_by_name("input", None).unwrap();
-        let link_node = network.get_node_by_name("link", None).unwrap();
-        let output_node = network.get_node_by_name("output", None).unwrap();
+        let input_node = network.get_node_by_name("input", "input").unwrap();
+        let link_node = network.get_node_by_name("link", "link").unwrap();
+        let output_node = network.get_node_by_name("output", "output").unwrap();
 
         assert_eq!(*input_node.index().deref(), 0);
         assert_eq!(*link_node.index().deref(), 1);
@@ -2290,39 +2561,39 @@ mod tests {
         let mut builder = NetworkBuilder::default();
 
         builder
-            .node(NodeBuilder::input("my-node"))
-            .node(NodeBuilder::link("my-node"));
+            .node(NodeBuilder::input(("my-node", "node")))
+            .node(NodeBuilder::link(("my-node", "node")));
 
         let domain = default_domain();
         let result = builder.build(&domain, &HashMap::new());
         assert!(
-            matches!(result, Err(NetworkBuildError::DuplicateNodeName { name, .. }) if name.to_string() == "my-node"
+            matches!(result, Err(NetworkBuildError::DuplicateNodeName { name, .. }) if name.to_string() == "my-node[node]"
             )
         );
 
         let mut builder = NetworkBuilder::default();
         builder
-            .node(NodeBuilder::input("my-node"))
-            .node(NodeBuilder::input("my-node"));
+            .node(NodeBuilder::input(("my-node", "node")))
+            .node(NodeBuilder::input(("my-node", "node")));
 
         assert!(
-            matches!(builder.build(&domain, &HashMap::new()), Err(NetworkBuildError::DuplicateNodeName { name, .. }) if name.to_string() == "my-node"
+            matches!(builder.build(&domain, &HashMap::new()), Err(NetworkBuildError::DuplicateNodeName { name, .. }) if name.to_string() == "my-node[node]"
             )
         );
 
         let mut builder = NetworkBuilder::default();
         builder
-            .node(NodeBuilder::input("my-node"))
-            .node(NodeBuilder::link("my-other-node"))
-            .node(NodeBuilder::output("my-node"));
+            .node(NodeBuilder::input(("my-node", "node")))
+            .node(NodeBuilder::link(("my-other-node", "node")))
+            .node(NodeBuilder::output(("my-node", "node")));
         assert!(
-            matches!(builder.build(&domain, &HashMap::new()), Err(NetworkBuildError::DuplicateNodeName { name, .. }) if name.to_string() == "my-node"
+            matches!(builder.build(&domain, &HashMap::new()), Err(NetworkBuildError::DuplicateNodeName { name, .. }) if name.to_string() == "my-node[node]"
             )
         );
         // Second add with the same name
-        let mut n1 = NodeBuilder::input("my-node");
+        let mut n1 = NodeBuilder::input(("my-node", "node"));
         n1.sub_name("sub1");
-        let mut n2 = NodeBuilder::input("my-node");
+        let mut n2 = NodeBuilder::input(("my-node", "node"));
         n2.sub_name("sub1");
 
         let mut builder = NetworkBuilder::default();
@@ -2339,18 +2610,18 @@ mod tests {
         let mut builder = NetworkBuilder::default();
 
         builder
-            .node(NodeBuilder::input("my-input"))
-            .node(NodeBuilder::link("my-link"))
-            .node(NodeBuilder::output("my-output"));
+            .node(NodeBuilder::input(("my-input", "input")))
+            .node(NodeBuilder::link(("my-link", "link")))
+            .node(NodeBuilder::output(("my-output", "output")));
 
-        builder.connect("my-input", "my-link");
-        builder.connect("my-link", "my-link");
-        builder.connect("my-link", "my-output");
+        builder.connect(("my-input", "input"), ("my-link", "link"));
+        builder.connect(("my-link", "link"), ("my-link", "link"));
+        builder.connect(("my-link", "link"), ("my-output", "output"));
 
         let domain = default_domain();
         let result = builder.build(&domain, &HashMap::new());
         assert!(
-            matches!(result, Err(NetworkBuildError::NodeConnectToSelf { name}) if name.to_string() == "my-link"
+            matches!(result, Err(NetworkBuildError::NodeConnectToSelf { name}) if name.to_string() == "my-link[link]"
             )
         );
     }
@@ -2360,15 +2631,15 @@ mod tests {
     fn test_constant_parameter() {
         let mut builder = NetworkBuilder::default();
 
-        let mut input_node_builder = NodeBuilder::input("input");
+        let mut input_node_builder = NodeBuilder::input(("input", "input"));
         // Add the reference to the constant parameter we have not yet added.
         input_node_builder.max_flow(UnresolvedMetricF64::new_parameter_before("my-constant"));
         builder.node(input_node_builder);
 
-        let output_node_builder = NodeBuilder::output("output");
+        let output_node_builder = NodeBuilder::output(("output", "output"));
         builder.node(output_node_builder);
 
-        builder.connect("input", "output");
+        builder.connect(("input", "input"), ("output", "output"));
 
         let input_max_flow_builder = parameters::ConstantParameterBuilder::new("my-constant".into(), 10.0);
         builder.parameters().f64(Box::new(input_max_flow_builder));
@@ -2382,15 +2653,15 @@ mod tests {
     fn test_missing_parameter_for_node_attr() {
         let mut builder = NetworkBuilder::default();
 
-        let mut input_node_builder = NodeBuilder::input("input");
+        let mut input_node_builder = NodeBuilder::input(("input", "input"));
         // Add the reference to the constant parameter we have not yet added.
         input_node_builder.max_flow(UnresolvedMetricF64::new_parameter_before("this-is-missing"));
         builder.node(input_node_builder);
 
-        let output_node_builder = NodeBuilder::output("output");
+        let output_node_builder = NodeBuilder::output(("output", "output"));
         builder.node(output_node_builder);
 
-        builder.connect("input", "output");
+        builder.connect(("input", "input"), ("output", "output"));
 
         let input_max_flow_builder = parameters::ConstantParameterBuilder::new("my-constant".into(), 10.0);
         builder.parameters().f64(Box::new(input_max_flow_builder));
@@ -2408,9 +2679,9 @@ mod tests {
                 attr,
                 source: metric_err,
             } = node_err.deref()
-            && let MetricF64ResolutionError::ParameterNotFound { parameter } = metric_err
+            && let MetricF64ResolutionError::ParameterNotFound { parameter, .. } = metric_err
         {
-            assert_eq!(name.to_string(), "input");
+            assert_eq!(name.to_string(), "input[input]");
             assert_eq!(attr, "max_flow");
             assert_eq!(parameter.name(), "this-is-missing");
         } else {
@@ -2423,13 +2694,13 @@ mod tests {
     fn test_missing_parameter() {
         let mut builder = NetworkBuilder::default();
 
-        let input_node_builder = NodeBuilder::input("input");
+        let input_node_builder = NodeBuilder::input(("input", "input"));
         builder.node(input_node_builder);
 
-        let output_node_builder = NodeBuilder::output("output");
+        let output_node_builder = NodeBuilder::output(("output", "output"));
         builder.node(output_node_builder);
 
-        builder.connect("input", "output");
+        builder.connect(("input", "input"), ("output", "output"));
 
         let broken_parameter = parameters::MaxParameterBuilder::before(
             "my-max".into(),
@@ -2458,13 +2729,13 @@ mod tests {
     fn test_circular_parameter() {
         let mut builder = NetworkBuilder::default();
 
-        let input_node_builder = NodeBuilder::input("input");
+        let input_node_builder = NodeBuilder::input(("input", "input"));
         builder.node(input_node_builder);
 
-        let output_node_builder = NodeBuilder::output("output");
+        let output_node_builder = NodeBuilder::output(("output", "output"));
         builder.node(output_node_builder);
 
-        builder.connect("input", "output");
+        builder.connect(("input", "input"), ("output", "output"));
 
         let max_param = parameters::MaxParameterBuilder::before(
             "my-max".into(),
@@ -2487,7 +2758,7 @@ mod tests {
             .expect_err("Builder should error.");
 
         if let NetworkBuildError::ParameterCollectionBuildError(coll_err) = &build_err
-            && let ParameterCollectionBuilderError::CircularParameterReference { names } = coll_err.deref()
+            && let ParameterCollectionBuilderError::CircularParameterReference { names, .. } = coll_err.deref()
         {
             // This is fine!
             assert_eq!(names.len(), 2);
@@ -2500,12 +2771,12 @@ mod tests {
 
     fn reverse_parameter_chain_network() -> NetworkBuilder {
         let mut builder = NetworkBuilder::default();
-        let mut input = NodeBuilder::input("input");
+        let mut input = NodeBuilder::input(("input", "input"));
         input
             .min_flow(UnresolvedMetricF64::new_parameter_before("a"))
             .max_flow(UnresolvedMetricF64::new_parameter_before("a"));
-        builder.node(input).node(NodeBuilder::output("output"));
-        builder.connect("input", "output");
+        builder.node(input).node(NodeBuilder::output(("output", "output")));
+        builder.connect(("input", "input"), ("output", "output"));
 
         builder.parameters().f64(Box::new(MaxParameterBuilder::before(
             "a".into(),
@@ -2549,7 +2820,7 @@ mod tests {
         model.step(&mut state, None, &mut timings).unwrap();
 
         let scenario = &model.domain().scenarios().indices()[0];
-        let output = model.network().get_node_by_name("output", None).unwrap();
+        let output = model.network().get_node_by_name("output", "output").unwrap();
         let flow = state
             .network_state()
             .state(scenario)
@@ -2728,12 +2999,12 @@ mod tests {
     fn general_after_parameter_reads_solved_network_state() {
         let domain = default_domain();
         let mut builder = NetworkBuilder::default();
-        let mut input = NodeBuilder::input("input");
+        let mut input = NodeBuilder::input(("input", "input"));
         input.min_flow(7.0.into()).max_flow(7.0.into());
-        builder.node(input).node(NodeBuilder::output("output"));
-        builder.connect("input", "output");
+        builder.node(input).node(NodeBuilder::output(("output", "output")));
+        builder.connect(("input", "input"), ("output", "output"));
         let mut solved_flow = AggregatedParameterBuilder::after("solved-flow".into(), AggFuncF64::Sum);
-        solved_flow.metric(UnresolvedMetricF64::NodeOutFlow("input".into()));
+        solved_flow.metric(UnresolvedMetricF64::NodeOutFlow(("input", "input").into()));
         builder.parameters().f64(Box::new(solved_flow));
 
         let model = ModelBuilder::new(domain, builder).build().unwrap();
@@ -2750,7 +3021,7 @@ mod tests {
         model.step(&mut state, None, &mut timings).unwrap();
 
         let scenario = &model.domain().scenarios().indices()[0];
-        let input = model.network().get_node_by_name("input", None).unwrap();
+        let input = model.network().get_node_by_name("input", "input").unwrap();
         let scenario_state = state.network_state().state(scenario);
         let solved_node_flow = scenario_state
             .get_network_state()
@@ -2773,7 +3044,7 @@ mod tests {
 
         let mut state = model.setup(&ClpSolverSettings::default()).unwrap();
 
-        let output_node = model.network().get_node_by_name("output", None).unwrap();
+        let output_node = model.network().get_node_by_name("output", "output").unwrap();
 
         for i in 0..2 {
             model.step(&mut state, None, &mut timings).unwrap();
@@ -2802,21 +3073,21 @@ mod tests {
 
         let recorder = AssertionF64RecorderBuilder::new(
             "input-flow",
-            UnresolvedMetricF64::NodeOutFlow("input".into()),
+            UnresolvedMetricF64::NodeOutFlow(("input", "input").into()),
             expected.clone(),
         );
         network.recorder(Box::new(recorder));
 
         let recorder = AssertionF64RecorderBuilder::new(
             "link-flow",
-            UnresolvedMetricF64::NodeOutFlow("link".into()),
+            UnresolvedMetricF64::NodeOutFlow(("link", "link").into()),
             expected.clone(),
         );
         network.recorder(Box::new(recorder));
 
         let recorder = AssertionF64RecorderBuilder::new(
             "output-flow",
-            UnresolvedMetricF64::NodeInFlow("output".into()),
+            UnresolvedMetricF64::NodeInFlow(("output", "output").into()),
             expected,
         );
         network.recorder(Box::new(recorder));
@@ -2843,7 +3114,7 @@ mod tests {
 
         let recorder = AssertionF64RecorderBuilder::new(
             "output-flow",
-            UnresolvedMetricF64::NodeInFlow("output".into()),
+            UnresolvedMetricF64::NodeInFlow(("output", "output").into()),
             expected,
         );
         network.recorder(Box::new(recorder));
@@ -2852,7 +3123,7 @@ mod tests {
 
         let recorder = AssertionF64RecorderBuilder::new(
             "reservoir-volume",
-            UnresolvedMetricF64::NodeVolume("reservoir".into()),
+            UnresolvedMetricF64::NodeVolume(("reservoir", "storage").into()),
             expected,
         );
         network.recorder(Box::new(recorder));
@@ -2877,7 +3148,7 @@ mod tests {
         let expected = Array2::from_shape_fn((15, 10), |(i, _j)| (90.0 - 10.0 * i as f64).max(0.0) / 100.0);
         let recorder = AssertionF64RecorderBuilder::new(
             "reservoir-proportion-volume",
-            UnresolvedMetricF64::NodeProportionalVolume("reservoir".into()),
+            UnresolvedMetricF64::NodeProportionalVolume(("reservoir", "storage").into()),
             expected,
         );
         network.recorder(Box::new(recorder));
@@ -2886,7 +3157,7 @@ mod tests {
         // This should be use the initial proportion (100%) on the first time-step, and then the previous day's end value
         let mut cc = ControlCurveInterpolatedParameterBuilder::before(
             "interp".into(),
-            UnresolvedMetricF64::NodeProportionalVolume("reservoir".into()),
+            UnresolvedMetricF64::NodeProportionalVolume(("reservoir", "storage").into()),
         );
         cc.value(100.0.into()).value(0.0.into());
         network.parameters().f64(Box::new(cc));
@@ -2906,6 +3177,103 @@ mod tests {
         run_all_solvers(&model, &[], &[], &[]);
     }
 
+    /// A max flow calculated directly from a storage node's volume is the volume when the
+    /// time-step starts, both for the solver and for a recorder that reads it after the solve.
+    #[test]
+    fn test_max_flow_from_volume_is_the_value_the_solver_used() {
+        let mut network = simple_storage_network();
+
+        let spare = NodeBuilder::input(("spare", "input"));
+        network.node(spare);
+        let mut relay = NodeBuilder::output(("relay", "output"));
+        relay
+            .max_flow(UnresolvedMetricF64::NodeVolume(("reservoir", "storage").into()))
+            .cost((-1.0).into());
+        network.node(relay);
+        network.connect(("spare", "input"), ("relay", "output"));
+        let mut relay_agg = AggregatedNodeBuilder::new(("relay-agg", "aggregated"));
+        relay_agg
+            .nodes(vec![("relay", "output").into()])
+            .max_flow(UnresolvedMetricF64::NodeVolume(("reservoir", "storage").into()));
+        network.agg_node(relay_agg);
+
+        // The reservoir starts at 100 and supplies 10 each time-step.
+        let expected = Array2::from_shape_fn((15, 10), |(i, _j)| (100.0 - 10.0 * i as f64).max(0.0));
+        let recorder = AssertionF64RecorderBuilder::new(
+            "relay-max-flow",
+            UnresolvedMetricF64::NodeMaxFlow(("relay", "output").into()),
+            expected.clone(),
+        );
+        network.recorder(Box::new(recorder));
+        let recorder = AssertionF64RecorderBuilder::new(
+            "relay-agg-max-flow",
+            UnresolvedMetricF64::AggregatedNodeMaxFlow(("relay-agg", "aggregated").into()),
+            expected.clone(),
+        );
+        network.recorder(Box::new(recorder));
+        let recorder = AssertionF64RecorderBuilder::new(
+            "relay-flow",
+            UnresolvedMetricF64::NodeInFlow(("relay", "output").into()),
+            expected,
+        );
+        network.recorder(Box::new(recorder));
+
+        let model = ModelBuilder::new(default_domain(), network).build().unwrap();
+
+        run_all_solvers(&model, &["ipm-ocl-f64", "ipm-simd"], &[], &[]);
+    }
+
+    /// A cost calculated directly from a storage node's volume, whether a node's own or that of a
+    /// virtual storage node it belongs to, is the volume when the time-step starts.
+    #[test]
+    fn test_cost_from_volume_is_the_value_the_solver_used() {
+        use crate::node::CostAggFunc;
+        use crate::virtual_storage::{
+            VirtualStorageActivePeriod, VirtualStorageNodeBuilder, VirtualStorageReset, VirtualStorageResetVolume,
+        };
+
+        let mut network = simple_storage_network();
+
+        // Neither node takes any flow, so the costs don't affect the reservoir.
+        network.node(NodeBuilder::input(("spare", "input")));
+        let mut own_cost = NodeBuilder::output(("own-cost", "output"));
+        own_cost.cost(UnresolvedMetricF64::NodeVolume(("reservoir", "storage").into()));
+        network.node(own_cost);
+        network.connect(("spare", "input"), ("own-cost", "output"));
+        let mut vs_cost = NodeBuilder::output(("vs-cost", "output"));
+        vs_cost.cost_agg_func(CostAggFunc::Sum).unwrap();
+        network.node(vs_cost);
+        network.connect(("spare", "input"), ("vs-cost", "output"));
+
+        let mut vs = VirtualStorageNodeBuilder::new(
+            ("vs", "virtual_storage"),
+            &[("vs-cost", "output").into()],
+            &[1.0],
+            crate::node::UnresolvedStorageInitialVolume::Proportional(1.0),
+            VirtualStorageReset::Never,
+            VirtualStorageResetVolume::Initial,
+            VirtualStorageActivePeriod::Always,
+        );
+        vs.cost(UnresolvedMetricF64::NodeVolume(("reservoir", "storage").into()))
+            .max_volume(f64::MAX.into());
+        network.virtual_storage_node(vs);
+
+        // The reservoir starts at 100 and supplies 10 each time-step.
+        let expected = Array2::from_shape_fn((15, 10), |(i, _j)| (100.0 - 10.0 * i as f64).max(0.0));
+        for node in ["own-cost", "vs-cost"] {
+            let recorder = AssertionF64RecorderBuilder::new(
+                &format!("{node}-cost"),
+                UnresolvedMetricF64::NodeCost((node, "output").into()),
+                expected.clone(),
+            );
+            network.recorder(Box::new(recorder));
+        }
+
+        let model = ModelBuilder::new(default_domain(), network).build().unwrap();
+
+        run_all_solvers(&model, &["ipm-ocl-f64", "ipm-simd"], &[], &[]);
+    }
+
     #[test]
     /// Test the variable API
     fn test_variable_api() {
@@ -2921,7 +3289,7 @@ mod tests {
             .f64(Box::new(input_max_flow));
 
         // assign the new parameter to one of the nodes.
-        let input_node_ref = "input".into();
+        let input_node_ref = ("input", "input").into();
         let node_builder = model_builder.network_builder().node_builder(&input_node_ref).unwrap();
         node_builder.max_flow(UnresolvedMetricF64::new_parameter_before("my-constant"));
 

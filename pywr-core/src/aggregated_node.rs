@@ -5,7 +5,7 @@ use crate::metric::{
     ConstantMetricF64Error, MetricConsumerPhase, MetricF64, MetricF64Error, MetricF64ResolutionError,
     UnresolvedMetricF64,
 };
-use crate::network::{AggregatedNodeIndex, Network, ResolutionMaps};
+use crate::network::{AggregatedNodeIndex, DependentAttribute, Network, ResolutionMaps};
 use crate::node::{FlowConstraints, NodeMeta, UnresolvedNode};
 use crate::state::{ConstParameterValues, State};
 use std::fmt::Debug;
@@ -359,13 +359,13 @@ impl AggregatedNode {
 
     /// Get a node's sub-name
     #[must_use]
-    pub fn sub_name(&self) -> Option<&str> {
+    pub fn sub_name(&self) -> &str {
         self.meta.sub_name()
     }
 
     /// Get a node's full name
     #[must_use]
-    pub fn full_name(&self) -> (&str, Option<&str>) {
+    pub fn full_name(&self) -> (&str, &str) {
         self.meta.full_name()
     }
 
@@ -589,8 +589,32 @@ impl AggregatedNodeBuilder {
         &self.name
     }
 
+    /// The metrics this aggregated node's attributes are calculated from, as the aggregated node at `index`.
+    #[must_use]
+    pub(crate) fn attribute_metrics(
+        &self,
+        index: AggregatedNodeIndex,
+    ) -> Vec<(DependentAttribute, &UnresolvedMetricF64)> {
+        [
+            (DependentAttribute::AggregatedNodeMinFlow(index), &self.min_flow),
+            (DependentAttribute::AggregatedNodeMaxFlow(index), &self.max_flow),
+        ]
+        .into_iter()
+        .filter_map(|(attribute, metric)| Some((attribute, metric.as_ref()?)))
+        .collect()
+    }
+
+    /// The metrics of this aggregated node's attributes that the solver reads when a time-step
+    /// starts, by the attribute's name.
+    pub(crate) fn attribute_metrics_mut(&mut self) -> Vec<(&'static str, &mut UnresolvedMetricF64)> {
+        [("min_flow", &mut self.min_flow), ("max_flow", &mut self.max_flow)]
+            .into_iter()
+            .filter_map(|(attribute, metric)| Some((attribute, metric.as_mut()?)))
+            .collect()
+    }
+
     pub fn sub_name(&mut self, sub_name: &str) -> &mut Self {
-        self.name.set_sub_name(Some(sub_name));
+        self.name.set_sub_name(sub_name);
         self
     }
 
@@ -1142,44 +1166,38 @@ mod tests {
     fn test_simple_factors() {
         let mut builder = NetworkBuilder::default();
 
-        let input_node = NodeBuilder::input("input");
+        let input_node = NodeBuilder::input(("input", "input"));
         builder.node(input_node);
 
-        let mut link_node0 = NodeBuilder::link("link");
+        let mut link_node0 = NodeBuilder::link(("link", "link"));
         link_node0.sub_name("0");
         let link_node0_ref = link_node0.name().clone();
         builder.node(link_node0);
 
         // Setup a demand on output-0
-        let mut output_node0 = NodeBuilder::output("output");
+        let mut output_node0 = NodeBuilder::output(("output", "output"));
         output_node0.sub_name("0").max_flow(100.0.into()).cost((-10.0).into());
         builder.node(output_node0);
 
-        builder.connect("input", UnresolvedNode::new("link", Some("0")));
-        builder.connect(
-            UnresolvedNode::new("link", Some("0")),
-            UnresolvedNode::new("output", Some("0")),
-        );
+        builder.connect(("input", "input"), UnresolvedNode::new("link", "0"));
+        builder.connect(UnresolvedNode::new("link", "0"), UnresolvedNode::new("output", "0"));
 
-        let mut link_node1 = NodeBuilder::link("link");
+        let mut link_node1 = NodeBuilder::link(("link", "link"));
         link_node1.sub_name("1");
         let link_node1_ref = link_node1.name().clone();
         builder.node(link_node1);
 
-        let mut output_node1 = NodeBuilder::output("output");
+        let mut output_node1 = NodeBuilder::output(("output", "output"));
         output_node1.sub_name("1");
         builder.node(output_node1);
 
-        builder.connect("input", UnresolvedNode::new("link", Some("1")));
-        builder.connect(
-            UnresolvedNode::new("link", Some("1")),
-            UnresolvedNode::new("output", Some("1")),
-        );
+        builder.connect(("input", "input"), UnresolvedNode::new("link", "1"));
+        builder.connect(UnresolvedNode::new("link", "1"), UnresolvedNode::new("output", "1"));
 
         let mut relationship = RatioFactorsBuilder::default();
         relationship.factor(2.0.into()).factor(1.0.into());
 
-        let mut agg_node = AggregatedNodeBuilder::new("agg-node");
+        let mut agg_node = AggregatedNodeBuilder::new(("agg-node", "aggregated"));
         agg_node
             .nodes(vec![link_node0_ref.clone()])
             .nodes(vec![link_node1_ref.clone()])
@@ -1216,15 +1234,15 @@ mod tests {
         let mut builder = NetworkBuilder::default();
 
         builder
-            .node(NodeBuilder::input("input0"))
-            .node(NodeBuilder::input("input1"))
-            .node(NodeBuilder::output("output"));
-        builder.connect("input0", "output");
-        builder.connect("input1", "output");
+            .node(NodeBuilder::input(("input0", "input")))
+            .node(NodeBuilder::input(("input1", "input")))
+            .node(NodeBuilder::output(("output", "output")));
+        builder.connect(("input0", "input"), ("output", "output"));
+        builder.connect(("input1", "input"), ("output", "output"));
 
-        let mut agg_node = AggregatedNodeBuilder::new("agg-node");
+        let mut agg_node = AggregatedNodeBuilder::new(("agg-node", "aggregated"));
         for name in ["input0", "input1"].into_iter().take(num_nodes) {
-            agg_node.nodes(vec![name.into()]);
+            agg_node.nodes(vec![(name, "input").into()]);
         }
         agg_node.relationship(relationship);
         builder.agg_node(agg_node);
@@ -1285,7 +1303,7 @@ mod tests {
             if let NetworkBuildError::AggregatedNodeBuilderError { name, source } = &build_err
                 && let AggregatedNodeBuilderError::FactorCountError(err) = source.as_ref()
             {
-                assert_eq!(name.to_string(), "agg-node");
+                assert_eq!(name.to_string(), "agg-node[aggregated]");
                 assert_eq!(*err, expected);
             } else {
                 panic!("Incorrect error returned, expected {expected:?}: {build_err:?}");
@@ -1366,39 +1384,33 @@ mod tests {
     fn test_simple_factor_profile() {
         let mut builder = NetworkBuilder::default();
 
-        let input_node = NodeBuilder::input("input");
+        let input_node = NodeBuilder::input(("input", "input"));
         builder.node(input_node);
 
-        let mut link_node0 = NodeBuilder::link("link");
+        let mut link_node0 = NodeBuilder::link(("link", "link"));
         link_node0.sub_name("0");
         let link_node0_ref = link_node0.name().clone();
         builder.node(link_node0);
 
         // Setup a demand on output-0
-        let mut output_node0 = NodeBuilder::output("output");
+        let mut output_node0 = NodeBuilder::output(("output", "output"));
         output_node0.sub_name("0").max_flow(100.0.into()).cost((-10.0).into());
         builder.node(output_node0);
 
-        builder.connect("input", UnresolvedNode::new("link", Some("0")));
-        builder.connect(
-            UnresolvedNode::new("link", Some("0")),
-            UnresolvedNode::new("output", Some("0")),
-        );
+        builder.connect(("input", "input"), UnresolvedNode::new("link", "0"));
+        builder.connect(UnresolvedNode::new("link", "0"), UnresolvedNode::new("output", "0"));
 
-        let mut link_node1 = NodeBuilder::link("link");
+        let mut link_node1 = NodeBuilder::link(("link", "link"));
         link_node1.sub_name("1");
         let link_node1_ref = link_node1.name().clone();
         builder.node(link_node1);
 
-        let mut output_node1 = NodeBuilder::output("output");
+        let mut output_node1 = NodeBuilder::output(("output", "output"));
         output_node1.sub_name("1");
         builder.node(output_node1);
 
-        builder.connect("input", UnresolvedNode::new("link", Some("1")));
-        builder.connect(
-            UnresolvedNode::new("link", Some("1")),
-            UnresolvedNode::new("output", Some("1")),
-        );
+        builder.connect(("input", "input"), UnresolvedNode::new("link", "1"));
+        builder.connect(UnresolvedNode::new("link", "1"), UnresolvedNode::new("output", "1"));
 
         let factor_profile_name = ParameterName::new("factor-profile", None);
         let factor_profile = MonthlyProfileParameterBuilder::new(factor_profile_name.clone(), [2.0; 12]);
@@ -1412,7 +1424,7 @@ mod tests {
             })
             .factor(1.0.into());
 
-        let mut agg_node = AggregatedNodeBuilder::new("agg-node");
+        let mut agg_node = AggregatedNodeBuilder::new(("agg-node", "aggregated"));
         agg_node
             .nodes(vec![link_node0_ref.clone()])
             .nodes(vec![link_node1_ref.clone()])
@@ -1451,43 +1463,37 @@ mod tests {
         let mut builder = NetworkBuilder::default();
         // Setup a demand on output-0 and output-1.
         // output-0 has a lower penalty cost than output-1, so the flow should be directed to output-0.
-        let input_node = NodeBuilder::input("input");
+        let input_node = NodeBuilder::input(("input", "input"));
         builder.node(input_node);
 
-        let mut link_node0 = NodeBuilder::link("link");
+        let mut link_node0 = NodeBuilder::link(("link", "link"));
         link_node0.sub_name("0");
         let link_node0_ref = link_node0.name().clone();
         builder.node(link_node0);
 
         // Setup a demand on output-0
-        let mut output_node0 = NodeBuilder::output("output");
+        let mut output_node0 = NodeBuilder::output(("output", "output"));
         output_node0.sub_name("0").max_flow(100.0.into()).cost((-10.0).into());
         builder.node(output_node0);
 
-        builder.connect("input", UnresolvedNode::new("link", Some("0")));
-        builder.connect(
-            UnresolvedNode::new("link", Some("0")),
-            UnresolvedNode::new("output", Some("0")),
-        );
+        builder.connect(("input", "input"), UnresolvedNode::new("link", "0"));
+        builder.connect(UnresolvedNode::new("link", "0"), UnresolvedNode::new("output", "0"));
 
-        let mut link_node1 = NodeBuilder::link("link");
+        let mut link_node1 = NodeBuilder::link(("link", "link"));
         link_node1.sub_name("1");
         let link_node1_ref = link_node1.name().clone();
         builder.node(link_node1);
 
-        let mut output_node1 = NodeBuilder::output("output");
+        let mut output_node1 = NodeBuilder::output(("output", "output"));
         output_node1.sub_name("1").max_flow(100.0.into()).cost((-5.0).into());
         builder.node(output_node1);
 
-        builder.connect("input", UnresolvedNode::new("link", Some("1")));
-        builder.connect(
-            UnresolvedNode::new("link", Some("1")),
-            UnresolvedNode::new("output", Some("1")),
-        );
+        builder.connect(("input", "input"), UnresolvedNode::new("link", "1"));
+        builder.connect(UnresolvedNode::new("link", "1"), UnresolvedNode::new("output", "1"));
 
         let relationship = ExclusivityBuilder::new(0, 1);
 
-        let mut agg_node = AggregatedNodeBuilder::new("mutual-exclusivity");
+        let mut agg_node = AggregatedNodeBuilder::new(("mutual-exclusivity", "aggregated"));
         agg_node
             .nodes(vec![link_node0_ref.clone()])
             .nodes(vec![link_node1_ref.clone()])
@@ -1530,65 +1536,56 @@ mod tests {
         let mut builder = NetworkBuilder::default();
         // Setup a demand on the outputs
         // output-1 has a lower penalty cost than output-0 and output-2, so the flow should be directed to output-1.
-        let input_node = NodeBuilder::input("input");
+        let input_node = NodeBuilder::input(("input", "input"));
         builder.node(input_node);
 
-        let mut link_node0 = NodeBuilder::link("link");
+        let mut link_node0 = NodeBuilder::link(("link", "link"));
         link_node0.sub_name("0");
         let link_node0_ref = link_node0.name().clone();
         builder.node(link_node0);
 
         // Setup a demand on output-0
-        let mut output_node0 = NodeBuilder::output("output");
+        let mut output_node0 = NodeBuilder::output(("output", "output"));
         output_node0.sub_name("0").max_flow(100.0.into()).cost((-5.0).into());
         builder.node(output_node0);
 
-        builder.connect("input", UnresolvedNode::new("link", Some("0")));
-        builder.connect(
-            UnresolvedNode::new("link", Some("0")),
-            UnresolvedNode::new("output", Some("0")),
-        );
+        builder.connect(("input", "input"), UnresolvedNode::new("link", "0"));
+        builder.connect(UnresolvedNode::new("link", "0"), UnresolvedNode::new("output", "0"));
 
-        let mut link_node1 = NodeBuilder::link("link");
+        let mut link_node1 = NodeBuilder::link(("link", "link"));
         link_node1.sub_name("1");
         let link_node1_ref = link_node1.name().clone();
         builder.node(link_node1);
 
-        let mut output_node1 = NodeBuilder::output("output");
+        let mut output_node1 = NodeBuilder::output(("output", "output"));
         output_node1.sub_name("1").max_flow(100.0.into()).cost((-15.0).into());
         builder.node(output_node1);
 
-        builder.connect("input", UnresolvedNode::new("link", Some("1")));
-        builder.connect(
-            UnresolvedNode::new("link", Some("1")),
-            UnresolvedNode::new("output", Some("1")),
-        );
+        builder.connect(("input", "input"), UnresolvedNode::new("link", "1"));
+        builder.connect(UnresolvedNode::new("link", "1"), UnresolvedNode::new("output", "1"));
 
-        let mut link_node2 = NodeBuilder::link("link");
+        let mut link_node2 = NodeBuilder::link(("link", "link"));
         link_node2.sub_name("2");
         let link_node2_ref = link_node2.name().clone();
         builder.node(link_node2);
 
-        let mut output_node2 = NodeBuilder::output("output");
+        let mut output_node2 = NodeBuilder::output(("output", "output"));
         output_node2.sub_name("2").max_flow(100.0.into()).cost((-5.0).into());
         builder.node(output_node2);
 
-        builder.connect("input", UnresolvedNode::new("link", Some("2")));
-        builder.connect(
-            UnresolvedNode::new("link", Some("2")),
-            UnresolvedNode::new("output", Some("2")),
-        );
+        builder.connect(("input", "input"), UnresolvedNode::new("link", "2"));
+        builder.connect(UnresolvedNode::new("link", "2"), UnresolvedNode::new("output", "2"));
 
         let relationship = ExclusivityBuilder::new(0, 1);
 
-        let mut agg_node = AggregatedNodeBuilder::new("mutual-exclusivity-01");
+        let mut agg_node = AggregatedNodeBuilder::new(("mutual-exclusivity-01", "aggregated"));
         agg_node
             .nodes(vec![link_node0_ref.clone()])
             .nodes(vec![link_node1_ref.clone()])
             .relationship(Box::new(relationship.clone()));
         builder.agg_node(agg_node);
 
-        let mut agg_node = AggregatedNodeBuilder::new("mutual-exclusivity-12");
+        let mut agg_node = AggregatedNodeBuilder::new(("mutual-exclusivity-12", "aggregated"));
         agg_node
             .nodes(vec![link_node1_ref.clone()])
             .nodes(vec![link_node2_ref.clone()])

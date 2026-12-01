@@ -131,15 +131,15 @@ impl AbstractionNode {
 #[cfg(feature = "core")]
 impl AbstractionNode {
     fn mrf_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("mrf"))
+        UnresolvedNode::new(&self.meta.name, "mrf")
     }
 
     fn bypass_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("bypass"))
+        UnresolvedNode::new(&self.meta.name, "bypass")
     }
 
     fn abstraction_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("abstraction"))
+        UnresolvedNode::new(&self.meta.name, "abstraction")
     }
 
     pub fn input_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {

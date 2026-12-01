@@ -32,6 +32,11 @@ node_attribute_subset_enum! {
     pub enum PiecewiseStorageNodeAttribute {
         Volume,
         ProportionalVolume,
+        /// The total maximum volume of the stores, which is the value of `max_volume`.
+        MaxVolume,
+        /// The total minimum volume of the stores, which is the value of `min_volume`. Defaults
+        /// to 0 if `min_volume` is not defined.
+        MinVolume,
     }
 }
 
@@ -120,7 +125,7 @@ impl PiecewiseStorageNode {
 #[cfg(feature = "core")]
 impl PiecewiseStorageNode {
     fn step_sub_name(&self, i: usize) -> UnresolvedNode {
-        UnresolvedNode::new(self.meta.name.as_str(), Some(&format!("store-{i:02}")))
+        UnresolvedNode::new(self.meta.name.as_str(), &format!("store-{i:02}"))
     }
 
     pub fn input_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {
@@ -138,7 +143,7 @@ impl PiecewiseStorageNode {
         }
     }
     fn agg_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("agg-store"))
+        UnresolvedNode::new(&self.meta.name, "agg-store")
     }
 
     pub fn nodes_for_storage_constraints(&self) -> Result<Vec<UnresolvedNode>, SchemaError> {
@@ -430,6 +435,8 @@ impl PiecewiseStorageNode {
             PiecewiseStorageNodeAttribute::ProportionalVolume => {
                 UnresolvedMetricF64::AggregatedStorageNodeProportionalVolume(name)
             }
+            PiecewiseStorageNodeAttribute::MaxVolume => UnresolvedMetricF64::AggregatedStorageNodeMaxVolume(name),
+            PiecewiseStorageNodeAttribute::MinVolume => UnresolvedMetricF64::AggregatedStorageNodeMinVolume(name),
         };
 
         Ok(metric)

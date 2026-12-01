@@ -79,7 +79,7 @@ impl PiecewiseLinkNode {
 #[cfg(feature = "core")]
 impl PiecewiseLinkNode {
     fn step_sub_name(&self, i: usize) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some(&format!("step-{i:02}")))
+        UnresolvedNode::new(&self.meta.name, &format!("step-{i:02}"))
     }
 
     pub fn input_connectors(&self, slot: Option<&NodeSlot>) -> Result<Vec<UnresolvedNode>, SchemaError> {

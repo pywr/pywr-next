@@ -168,19 +168,19 @@ impl RiverSplitWithGaugeNode {
 #[cfg(feature = "core")]
 impl RiverSplitWithGaugeNode {
     fn mrf_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("mrf"))
+        UnresolvedNode::new(&self.meta.name, "mrf")
     }
 
     fn bypass_sub_name(&self) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some("bypass"))
+        UnresolvedNode::new(&self.meta.name, "bypass")
     }
 
     fn split_sub_name(&self, i: usize) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some(&format!("split-{i}")))
+        UnresolvedNode::new(&self.meta.name, &format!("split-{i}"))
     }
 
     fn split_agg_sub_name(&self, i: usize) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, Some(&format!("split-agg-{i}")))
+        UnresolvedNode::new(&self.meta.name, &format!("split-agg-{i}"))
     }
 
     /// These connectors are used for both incoming and Output edges on the default slot.

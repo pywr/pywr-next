@@ -127,17 +127,17 @@ pub enum SolverSetupError {
     NoEdgesDefined,
     #[error("Node index not found: {0}")]
     NodeIndexNotFound(NodeIndex),
-    #[error("Node bounds [{lower_bound}, {upper_bound}] are infeasible for node `{name}` and sub-name `{}`", .sub_name.as_deref().unwrap_or("None"))]
+    #[error("Node bounds [{lower_bound}, {upper_bound}] are infeasible for node `{name}` and sub-name `{sub_name}`")]
     NodeBoundsInfeasible {
         name: String,
-        sub_name: Option<String>,
+        sub_name: String,
         lower_bound: f64,
         upper_bound: f64,
     },
-    #[error("Aggregated node `{name}` and sub-name `{}` error.", .sub_name.as_deref().unwrap_or("None"))]
+    #[error("Aggregated node `{name}` and sub-name `{sub_name}` error.")]
     AggregatedNodeFactorError {
         name: String,
-        sub_name: Option<String>,
+        sub_name: String,
         #[source]
         source: crate::aggregated_node::ConstantFactorError,
     },
@@ -159,33 +159,35 @@ pub trait SolverConfig: SolverSettings {
 /// Errors that can occur during solver solve.
 #[derive(Debug, Error)]
 pub enum SolverSolveError {
-    #[error("Edge from `{from_name}` and sub-name `{}` to `{to_name}` and sub-name `{}` error.", .from_sub_name.as_deref().unwrap_or("None"), .to_sub_name.as_deref().unwrap_or("None"))]
+    #[error(
+        "Edge from `{from_name}` and sub-name `{from_sub_name}` to `{to_name}` and sub-name `{to_sub_name}` error."
+    )]
     EdgeError {
         from_name: String,
-        from_sub_name: Option<String>,
+        from_sub_name: String,
         to_name: String,
-        to_sub_name: Option<String>,
+        to_sub_name: String,
         #[source]
         source: crate::edge::EdgeError,
     },
-    #[error("Node `{name}` and sub-name `{}` error.", .sub_name.as_deref().unwrap_or("None"))]
+    #[error("Node `{name}` and sub-name `{sub_name}` error.")]
     NodeError {
         name: String,
-        sub_name: Option<String>,
+        sub_name: String,
         #[source]
         source: crate::node::NodeError,
     },
-    #[error("Aggregated node `{name}` and sub-name `{}` error.", .sub_name.as_deref().unwrap_or("None"))]
+    #[error("Aggregated node `{name}` and sub-name `{sub_name}` error.")]
     AggregatedNodeError {
         name: String,
-        sub_name: Option<String>,
+        sub_name: String,
         #[source]
         source: crate::aggregated_node::AggregatedNodeError,
     },
-    #[error("Aggregated node `{name}` and sub-name `{}` error.", .sub_name.as_deref().unwrap_or("None"))]
+    #[error("Aggregated node `{name}` and sub-name `{sub_name}` error.")]
     AggregatedNodeFactorError {
         name: String,
-        sub_name: Option<String>,
+        sub_name: String,
         #[source]
         source: crate::aggregated_node::FactorError,
     },
@@ -201,17 +203,19 @@ pub enum SolverSolveError {
     NetworkStateError(#[from] crate::state::NetworkStateError),
     #[error("State error.")]
     StateError(#[from] crate::state::StateError),
-    #[error("Node bounds [{lower_bound}, {upper_bound}] are infeasible for node `{name}` and sub-name `{}`", .sub_name.as_deref().unwrap_or("None"))]
+    #[error("Node bounds [{lower_bound}, {upper_bound}] are infeasible for node `{name}` and sub-name `{sub_name}`")]
     NodeBoundsInfeasible {
         name: String,
-        sub_name: Option<String>,
+        sub_name: String,
         lower_bound: f64,
         upper_bound: f64,
     },
-    #[error("Virtual storage bounds [{lower_bound}, {upper_bound}] are infeasible for node `{name}` and sub-name `{}`", .sub_name.as_deref().unwrap_or("None"))]
+    #[error(
+        "Virtual storage bounds [{lower_bound}, {upper_bound}] are infeasible for node `{name}` and sub-name `{sub_name}`"
+    )]
     VirtualStorageBoundsInfeasible {
         name: String,
-        sub_name: Option<String>,
+        sub_name: String,
         lower_bound: f64,
         upper_bound: f64,
     },
