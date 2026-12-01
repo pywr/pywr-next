@@ -62,12 +62,80 @@ pub use highs::{HighsSolver, HighsSolverSettings, HighsSolverSettingsBuilder};
 #[cfg(feature = "microlp")]
 pub use microlp::{MicroLpError, MicroLpSolver, MicroLpSolverSettings, MicroLpSolverSettingsBuilder};
 
+/// Counts of the iterations taken by a solver across a number of linear programs.
+///
+/// Solvers that do not report their iterations leave this empty.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IterationStats {
+    solves: u64,
+    total: u64,
+    min: u64,
+    max: u64,
+}
+
+impl IterationStats {
+    /// Record the iterations taken to solve one linear program.
+    pub fn record(&mut self, iterations: u64) {
+        self.min = if self.solves == 0 {
+            iterations
+        } else {
+            self.min.min(iterations)
+        };
+        self.max = self.max.max(iterations);
+        self.total += iterations;
+        self.solves += 1;
+    }
+
+    /// The number of linear programs recorded.
+    pub fn solves(&self) -> u64 {
+        self.solves
+    }
+
+    /// The total iterations over all recorded linear programs.
+    pub fn total(&self) -> u64 {
+        self.total
+    }
+
+    /// The fewest iterations taken by one linear program, if any were recorded.
+    pub fn min(&self) -> Option<u64> {
+        (self.solves > 0).then_some(self.min)
+    }
+
+    /// The most iterations taken by one linear program, if any were recorded.
+    pub fn max(&self) -> Option<u64> {
+        (self.solves > 0).then_some(self.max)
+    }
+
+    /// The mean iterations per linear program, if any were recorded.
+    pub fn mean(&self) -> Option<f64> {
+        (self.solves > 0).then(|| self.total as f64 / self.solves as f64)
+    }
+}
+
+impl AddAssign for IterationStats {
+    fn add_assign(&mut self, rhs: Self) {
+        if rhs.solves == 0 {
+            return;
+        }
+        self.min = if self.solves == 0 {
+            rhs.min
+        } else {
+            self.min.min(rhs.min)
+        };
+        self.max = self.max.max(rhs.max);
+        self.total += rhs.total;
+        self.solves += rhs.solves;
+    }
+}
+
 #[derive(Default, Debug, Clone)]
 pub struct SolverTimings {
     pub update_objective: Duration,
     pub update_constraints: Duration,
     pub solve: Duration,
     pub save_solution: Duration,
+    /// The iterations taken by the solver, where it reports them.
+    pub iterations: IterationStats,
 }
 
 impl SolverTimings {
@@ -79,13 +147,9 @@ impl SolverTimings {
 impl Add<SolverTimings> for SolverTimings {
     type Output = SolverTimings;
 
-    fn add(self, rhs: SolverTimings) -> Self::Output {
-        Self {
-            update_objective: self.update_objective + rhs.update_objective,
-            update_constraints: self.update_constraints + rhs.update_constraints,
-            solve: self.solve + rhs.solve,
-            save_solution: self.save_solution + rhs.save_solution,
-        }
+    fn add(mut self, rhs: SolverTimings) -> Self::Output {
+        self += rhs;
+        self
     }
 }
 
@@ -95,6 +159,7 @@ impl AddAssign for SolverTimings {
         self.update_constraints += rhs.update_constraints;
         self.solve += rhs.solve;
         self.save_solution += rhs.save_solution;
+        self.iterations += rhs.iterations;
     }
 }
 
@@ -104,6 +169,9 @@ impl AddAssign for SolverTimings {
 /// to solve a given model.
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub enum SolverFeatures {
+    /// A minimum flow on a node. A model requires this if any node defines a minimum flow,
+    /// whatever its value.
+    NodeMinFlow,
     AggregatedNode,
     AggregatedNodeFactors,
     AggregatedNodeDynamicFactors,
@@ -219,6 +287,14 @@ pub enum SolverSolveError {
         lower_bound: f64,
         upper_bound: f64,
     },
+    #[error(
+        "The interior point method did not converge within {max_iterations} iterations for {num_failed} of {num_solved} scenarios."
+    )]
+    IpmNotConverged {
+        num_failed: usize,
+        num_solved: usize,
+        max_iterations: usize,
+    },
     #[cfg(feature = "clp")]
     #[error("Clp error.")]
     ClpSolveError(#[from] ClpSolveStatusError),
@@ -259,4 +335,30 @@ pub trait MultiStateSolver: Send {
         timestep: &Timestep,
         states: &mut [State],
     ) -> Result<SolverTimings, SolverSolveError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::IterationStats;
+
+    #[test]
+    fn iteration_stats_record_and_merge() {
+        let mut stats = IterationStats::default();
+        assert_eq!(stats.min(), None);
+        assert_eq!(stats.mean(), None);
+
+        stats.record(12);
+        stats.record(8);
+
+        let mut other = IterationStats::default();
+        other.record(20);
+        // Merging an empty set of statistics must not disturb the minimum.
+        other += IterationStats::default();
+        stats += other;
+
+        assert_eq!(stats.solves(), 3);
+        assert_eq!(stats.total(), 40);
+        assert_eq!(stats.min(), Some(8));
+        assert_eq!(stats.max(), Some(20));
+    }
 }

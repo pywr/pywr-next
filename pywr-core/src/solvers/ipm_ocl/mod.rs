@@ -363,7 +363,8 @@ impl BuiltSolver {
                         let ub: Vec<f64> = states
                             .iter()
                             .map(|state| {
-                                // TODO check for non-zero lower bounds and error?
+                                // Only the maximum flow is applied. A model with a minimum flow
+                                // requires `SolverFeatures::NodeMinFlow`, which this solver lacks.
                                 match node.get_bounds(network, state).expect("Failed to get node bounds.") {
                                     NodeBounds::Flow(bounds) => bounds.max_flow.min(B_MAX),
                                     _ => panic!("Flow bounds expected for Input, Output and Link nodes."),
@@ -672,17 +673,16 @@ impl MultiStateSolver for ClIpmF32Solver {
         timestep: &Timestep,
         states: &mut [State],
     ) -> Result<SolverTimings, SolverSolveError> {
-        // TODO complete the timings
-        let timings = SolverTimings::default();
-
+        // The timings are summed over the chunks; when the chunks are solved in parallel this
+        // is the total time across all threads, not the elapsed time.
         states
             .par_chunks_mut(self.chunk_size.get())
             .zip(&mut self.built)
             .zip(&mut self.ipm)
-            .for_each(|((chunk_states, built), ipm)| {
+            .map(|((chunk_states, built), ipm)| {
                 let mut timings = SolverTimings::default();
 
-                built.update(network, timestep, chunk_states, &mut timings).unwrap();
+                built.update(network, timestep, chunk_states, &mut timings)?;
 
                 let now = Instant::now();
                 let row_upper: Vec<_> = built.row_upper().iter().map(|&v| v as f32).collect();
@@ -691,7 +691,9 @@ impl MultiStateSolver for ClIpmF32Solver {
                 let solution = ipm
                     .solve(&self.queue, &row_upper, &col_obj_coef, self.max_iterations)
                     .expect("Solve failed with the OpenCL IPM solver.");
-                timings.solve = now.elapsed();
+                timings.solve += now.elapsed();
+
+                record_lp_status(solution.status, self.max_iterations, &mut timings)?;
 
                 let start_save_solution = Instant::now();
                 let num_states = chunk_states.len();
@@ -701,15 +703,38 @@ impl MultiStateSolver for ClIpmF32Solver {
 
                     for edge in network.edges() {
                         let col = built.col_for_edge(&edge.index());
-                        let flow = solution[col * num_states + i];
-                        network_state.add_flow(edge, timestep, flow as f64).unwrap();
+                        let flow = solution.x[col * num_states + i];
+                        network_state.add_flow(edge, timestep, flow as f64)?;
                     }
                 }
                 timings.save_solution += start_save_solution.elapsed();
-            });
 
-        Ok(timings)
+                Ok(timings)
+            })
+            .try_reduce(SolverTimings::default, |a, b| Ok(a + b))
     }
+}
+
+/// Add the iterations of a batch of linear programs to the timings.
+///
+/// Returns an error if any of the programs did not converge.
+fn record_lp_status(
+    status: &[ipm_ocl::LpStatus],
+    max_iterations: NonZeroUsize,
+    timings: &mut SolverTimings,
+) -> Result<(), SolverSolveError> {
+    let num_failed = status.iter().filter(|s| !s.converged).count();
+    if num_failed > 0 {
+        return Err(SolverSolveError::IpmNotConverged {
+            num_failed,
+            num_solved: status.len(),
+            max_iterations: max_iterations.get(),
+        });
+    }
+    for lp_status in status {
+        timings.iterations.record(lp_status.iterations as u64);
+    }
+    Ok(())
 }
 
 pub struct ClIpmF64Solver {
@@ -797,25 +822,26 @@ impl MultiStateSolver for ClIpmF64Solver {
         timestep: &Timestep,
         states: &mut [State],
     ) -> Result<SolverTimings, SolverSolveError> {
-        // TODO complete the timings
-        let timings = SolverTimings::default();
-
+        // The timings are summed over the chunks; when the chunks are solved in parallel this
+        // is the total time across all threads, not the elapsed time.
         states
             .par_chunks_mut(self.chunk_size.get())
             .zip(&mut self.built)
             .zip(&mut self.ipm)
             .zip(&self.queues)
-            .for_each(|(((chunk_states, built), ipm), queue)| {
+            .map(|(((chunk_states, built), ipm), queue)| {
                 let mut timings = SolverTimings::default();
 
-                built.update(network, timestep, chunk_states, &mut timings).unwrap();
+                built.update(network, timestep, chunk_states, &mut timings)?;
 
                 let now = Instant::now();
 
                 let solution = ipm
                     .solve(queue, built.row_upper(), built.col_obj_coef(), self.max_iterations)
                     .expect("Solve failed with the OpenCL IPM solver.");
-                timings.solve = now.elapsed();
+                timings.solve += now.elapsed();
+
+                record_lp_status(solution.status, self.max_iterations, &mut timings)?;
 
                 let start_save_solution = Instant::now();
                 let num_states = chunk_states.len();
@@ -825,13 +851,14 @@ impl MultiStateSolver for ClIpmF64Solver {
 
                     for edge in network.edges() {
                         let col = built.col_for_edge(&edge.index());
-                        let flow = solution[col * num_states + i];
-                        network_state.add_flow(edge, timestep, flow).unwrap();
+                        let flow = solution.x[col * num_states + i];
+                        network_state.add_flow(edge, timestep, flow)?;
                     }
                 }
                 timings.save_solution += start_save_solution.elapsed();
-            });
 
-        Ok(timings)
+                Ok(timings)
+            })
+            .try_reduce(SolverTimings::default, |a, b| Ok(a + b))
     }
 }

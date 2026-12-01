@@ -399,6 +399,7 @@ impl SolverConfig for ClpSolverSettings {
 
     fn features(&self) -> &'static [SolverFeatures] {
         &[
+            SolverFeatures::NodeMinFlow,
             SolverFeatures::AggregatedNode,
             SolverFeatures::AggregatedNodeFactors,
             SolverFeatures::AggregatedNodeDynamicFactors,

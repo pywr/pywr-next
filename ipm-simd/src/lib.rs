@@ -4,6 +4,7 @@ mod path_following_direct;
 use crate::path_following_direct::{normal_eqn_init, normal_eqn_step};
 use common::{Matrix, dual_feasibility, primal_feasibility};
 use ipm_common::SparseNormalCholeskyIndices;
+pub use ipm_common::{LpBatch, LpStatus};
 use nalgebra_sparse::CsrMatrix;
 use path_following_direct::ANormIndices;
 use path_following_direct::LDecompositionIndices;
@@ -120,6 +121,14 @@ impl Default for Tolerances {
     }
 }
 
+/// The result of solving one linear program per SIMD lane.
+pub struct SimdSolution<'a> {
+    /// The value of each column, with one linear program per lane.
+    pub x: &'a [f64x4],
+    /// The status of the linear program in each lane.
+    pub status: [LpStatus; 4],
+}
+
 pub struct PathFollowingDirectSimdSolver {
     buffers: PathFollowingDirectSimdData,
 }
@@ -141,13 +150,17 @@ impl PathFollowingDirectSimdSolver {
         Self { buffers }
     }
 
+    /// Solve one linear program per SIMD lane.
+    ///
+    /// The solve stops when every lane has converged or after `max_iterations` steps. Lanes that
+    /// did not converge are reported in the returned status; their solution is the last iterate.
     pub fn solve(
         &mut self,
         b: &[f64x4],
         c: &[f64x4],
         tolerances: &Tolerances,
         max_iterations: NonZeroUsize,
-    ) -> &[f64x4] {
+    ) -> SimdSolution<'_> {
         normal_eqn_init(
             &mut self.buffers.path_buffers.x,
             &mut self.buffers.path_buffers.z,
@@ -156,13 +169,11 @@ impl PathFollowingDirectSimdSolver {
         );
 
         let delta = f64x4::splat(0.1);
+        let mut status = [LpStatus::default(); 4];
         let mut iter = 0;
 
-        let last_iteration = loop {
-            if iter >= max_iterations.get() {
-                break None;
-            }
-            let status = normal_eqn_step(
+        loop {
+            let lane_status = normal_eqn_step(
                 &self.buffers.a,
                 &self.buffers.at,
                 &self.buffers.a_norm_ptr,
@@ -186,19 +197,67 @@ impl PathFollowingDirectSimdSolver {
                 tolerances,
             );
 
-            if status.all() {
-                break Some(iter);
+            // A converged lane takes no further steps, so its count stops at the first
+            // iteration it is seen to have converged.
+            let converged = lane_status.to_bitmask();
+            for (lane, lane_status) in status.iter_mut().enumerate() {
+                if !lane_status.converged && converged & (1 << lane) != 0 {
+                    lane_status.iterations = iter as u32;
+                    lane_status.converged = true;
+                }
             }
 
-            iter += 1
-        };
+            if status.iter().all(|s| s.converged) {
+                break;
+            }
 
-        if last_iteration.is_none() {
-            panic!("Interior point method failed to converged all SIMD lanes.")
+            iter += 1;
+
+            if iter >= max_iterations.get() {
+                // Lanes that have not converged have taken every step allowed.
+                for lane_status in status.iter_mut().filter(|s| !s.converged) {
+                    lane_status.iterations = iter as u32;
+                }
+                break;
+            }
         }
 
-        // println!("Finished after iterations: {}", last_iteration);
-        // println!("x: {:#?}", self.buffers.path_buffers.x);
-        self.buffers.path_buffers.x.as_slice()
+        SimdSolution {
+            x: self.buffers.path_buffers.x.as_slice(),
+            status,
+        }
+    }
+
+    /// Recompute the Cholesky factor of the normal matrix at the current iterate.
+    ///
+    /// This exists so the factorisation can be benchmarked in isolation.
+    #[doc(hidden)]
+    pub fn refactorise(&mut self) {
+        path_following_direct::normal_matrix_cholesky_decomposition(
+            &self.buffers.a,
+            &self.buffers.a_norm_ptr,
+            &self.buffers.l_decomp_ptr,
+            &self.buffers.path_buffers.x,
+            &self.buffers.path_buffers.z,
+            &self.buffers.path_buffers.y,
+            &self.buffers.path_buffers.w,
+            &self.buffers.l_ptr,
+            &mut self.buffers.l_data,
+        );
+    }
+
+    /// Repeat the triangular solves with the current factor and right-hand side.
+    ///
+    /// This exists so the triangular solves can be benchmarked in isolation.
+    #[doc(hidden)]
+    pub fn resolve(&mut self) {
+        path_following_direct::cholesky_solve(
+            self.buffers.a.size,
+            &self.buffers.l_ptr,
+            &self.buffers.lt_ptr,
+            &self.buffers.l_data,
+            &self.buffers.rhs,
+            &mut self.buffers.delta_path_buffers.y,
+        );
     }
 }

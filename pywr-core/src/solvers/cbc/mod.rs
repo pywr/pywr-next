@@ -300,6 +300,7 @@ impl SolverConfig for CbcSolverSettings {
 
     fn features(&self) -> &'static [SolverFeatures] {
         &[
+            SolverFeatures::NodeMinFlow,
             SolverFeatures::AggregatedNode,
             SolverFeatures::VirtualStorage,
             SolverFeatures::AggregatedNodeFactors,

@@ -8,7 +8,13 @@ use criterion::measurement::Measurement;
 /// Benchmarks test the performance the solvers with different sized models (numbers of
 /// systems and density of transfers between them), numbers of scenarios (which vary the
 /// input flows) and number of CPU threads.
-use criterion::{BatchSize, BenchmarkGroup, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+///
+/// Before a multi-scenario solver is timed it is run once alongside Clp, to check it reaches
+/// the same objective and to count its iterations (see [`Check`]). Set `PYWR_BENCH_STATS` to
+/// the path of a file to have the results of that run appended to it, one JSON object per line.
+use criterion::{
+    BatchSize, BenchmarkGroup, BenchmarkId, Criterion, SamplingMode, Throughput, criterion_group, criterion_main,
+};
 use pywr_core::models::{Model, ModelTimings};
 #[cfg(feature = "highs")]
 use pywr_core::solvers::HighsSolverSettings;
@@ -24,17 +30,61 @@ use pywr_core::solvers::{SimdIpmSolverSettings, SimdIpmSolverSettingsBuilder};
 use pywr_core::test_utils::make_random_model_builder;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+use std::cell::OnceCell;
 #[cfg(feature = "ipm-ocl")]
 use std::num::NonZeroUsize;
+
+/// A random model that is built the first time it is needed.
+///
+/// Criterion calls every benchmark function whatever filter is given on the command line, and
+/// only skips the timed closures. Building the model inside those closures means a benchmark
+/// that is filtered out costs nothing; the largest models here need many gigabytes of inflows.
+struct LazyModel {
+    num_systems: usize,
+    density: usize,
+    num_scenarios: usize,
+    model: OnceCell<Model>,
+}
+
+impl LazyModel {
+    fn new(num_systems: usize, density: usize, num_scenarios: usize) -> Self {
+        Self {
+            num_systems,
+            density,
+            num_scenarios,
+            model: OnceCell::new(),
+        }
+    }
+
+    fn get(&self) -> &Model {
+        self.model.get_or_init(|| {
+            // Make a consistent random number generator
+            // ChaCha8 should be consistent across builds and platforms
+            let mut rng = ChaCha8Rng::seed_from_u64(0);
+            make_random_model_builder(self.num_systems, self.density, self.num_scenarios, &mut rng)
+                .build()
+                .expect("Failed to build random model!")
+        })
+    }
+}
+
+/// The number of time-steps in every random model.
+fn num_random_model_timesteps() -> usize {
+    let mut rng = ChaCha8Rng::seed_from_u64(0);
+    let model = make_random_model_builder(2, 5, 1, &mut rng)
+        .build()
+        .expect("Failed to build random model!");
+    model.domain().time().timesteps().len()
+}
 
 struct ModelExperiment<'m> {
     name: String,
     parameter: String,
-    model: &'m Model,
+    model: &'m LazyModel,
 }
 
 impl<'m> ModelExperiment<'m> {
-    fn new(model: &'m Model, name: &str, parameter: &str) -> Self {
+    fn new(model: &'m LazyModel, name: &str, parameter: &str) -> Self {
         Self {
             name: name.to_string(),
             parameter: parameter.to_string(),
@@ -51,15 +101,16 @@ impl<'m> ModelExperiment<'m> {
         group.bench_function(
             BenchmarkId::new(format!("{}-run-only", self.name), &self.parameter),
             |b| {
+                let model = self.model.get();
                 b.iter_batched(
                     || {
                         // Do the setup here outside of the time-step loop
-                        let state = self.model.setup(solver_config).expect("Failed to setup the model.");
-                        let timings = ModelTimings::new_with_component_timings(self.model);
+                        let state = model.setup(solver_config).expect("Failed to setup the model.");
+                        let timings = ModelTimings::new_with_component_timings(model);
                         (state, solver_config, timings)
                     },
                     |(mut state, solver_config, mut timings)| {
-                        self.model
+                        model
                             .run_with_state(&mut state, solver_config, &mut timings)
                             .expect("Failed to run the model.")
                     },
@@ -70,27 +121,36 @@ impl<'m> ModelExperiment<'m> {
     }
 
     /// Undertake a "run only" benchmark, where the model has already been setup and we just want to time the run.
+    ///
+    /// `before` is called once, before the first timing, and only if the benchmark is selected.
     #[cfg(any(feature = "ipm-simd", feature = "ipm-ocl"))]
-    fn benchmark_run_only_multi<C, M>(&self, group: &mut BenchmarkGroup<M>, solver_config: &C)
+    fn benchmark_run_only_multi<C, M>(&self, group: &mut BenchmarkGroup<M>, solver_config: &C, before: impl Fn(&Model))
     where
         C: MultiStateSolverConfig,
         M: Measurement,
     {
+        // Criterion calls the closure below several times for one benchmark.
+        let before_done = std::cell::Cell::new(false);
+
         group.bench_function(
             BenchmarkId::new(format!("{}-run-only", self.name), &self.parameter),
             |b| {
+                let model = self.model.get();
+                if !before_done.replace(true) {
+                    before(model);
+                }
+
                 b.iter_batched(
                     || {
                         // Do the setup here outside of the time-step loop
-                        let state = self
-                            .model
+                        let state = model
                             .setup_multi_scenario(solver_config)
                             .expect("Failed to setup the model.");
-                        let timings = ModelTimings::new_with_component_timings(self.model);
+                        let timings = ModelTimings::new_with_component_timings(model);
                         (state, solver_config, timings)
                     },
                     |(mut state, solver_config, mut timings)| {
-                        self.model
+                        model
                             .run_multi_scenario_with_state(&mut state, solver_config, &mut timings)
                             .expect("Failed to run the model.")
                     },
@@ -101,6 +161,7 @@ impl<'m> ModelExperiment<'m> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn random_benchmark(
     c: &mut Criterion,
     group_name: &str,
@@ -109,24 +170,25 @@ fn random_benchmark(
     num_scenarios: &[usize],
     solver_setups: &[SolverSetup], // TODO This should be an enum (see one also in main.rs; should incorporated into the crate).
     sample_size: Option<usize>,
+    sampling_mode: SamplingMode,
+    check: Check,
 ) {
     let mut group = c.benchmark_group(group_name);
-    // group.sampling_mode(SamplingMode::Flat);
+    group.sampling_mode(sampling_mode);
     if let Some(n) = sample_size {
         group.sample_size(n);
     }
-    // group.measurement_time(std::time::Duration::from_secs(60));
+    if matches!(sampling_mode, SamplingMode::Flat) {
+        // Flat sampling is for runs that take seconds; one of them is warm-up enough.
+        group.warm_up_time(std::time::Duration::from_secs(1));
+    }
+
+    let num_timesteps = num_random_model_timesteps();
 
     for &n_sys in num_systems {
         for &density in densities {
             for &n_sc in num_scenarios {
-                // Make a consistent random number generator
-                // ChaCha8 should be consistent across builds and platforms
-                let mut rng = ChaCha8Rng::seed_from_u64(0);
-                let model = make_random_model_builder(n_sys, density, n_sc, &mut rng)
-                    .build()
-                    .expect("Failed to build random model!");
-                let num_timesteps = model.domain().time().timesteps().len();
+                let model = LazyModel::new(n_sys, density, n_sc);
 
                 // This is the number of time-steps
                 group.throughput(Throughput::Elements((num_timesteps * n_sc) as u64));
@@ -149,7 +211,9 @@ fn random_benchmark(
                         }
                         #[cfg(any(feature = "ipm-simd", feature = "ipm-ocl"))]
                         BenchmarkSolverConfig::MultiScenario(config) => {
-                            experiment.benchmark_run_only_multi(&mut group, config);
+                            experiment.benchmark_run_only_multi(&mut group, config, |model| {
+                                check_against_reference(model, config, check, group_name, &parameter_string)
+                            });
                         }
                     }
                 }
@@ -157,7 +221,106 @@ fn random_benchmark(
         }
     }
 
+    // The check is only made for multi-scenario solvers.
+    let _ = check;
+
     group.finish();
+}
+
+/// How a multi-scenario solver is checked against Clp before it is timed.
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+enum Check {
+    /// Do not run the check. This is for benchmarks too large to run a second time.
+    Skip,
+    /// Report the difference from Clp but accept any. This is for benchmarks that loosen the
+    /// solver's tolerances on purpose.
+    Report,
+    /// Fail if the objective differs from Clp's by more than this, relative to
+    /// `max(1, |objective|)`, at any time-step and scenario.
+    Assert { max_rel_diff: f64 },
+}
+
+/// The check made on benchmarks of the solvers' default settings.
+const DEFAULT_CHECK: Check = Check::Assert { max_rel_diff: 1e-6 };
+
+/// Run a model once with a multi-scenario solver and with Clp, outside any timed loop.
+///
+/// The difference in objective and the solver's iteration counts are printed, and appended to
+/// the file named by `PYWR_BENCH_STATS` if it is set.
+#[cfg(any(feature = "ipm-simd", feature = "ipm-ocl"))]
+fn check_against_reference(
+    model: &Model,
+    config: &BuiltInMultiStateSolverConfig,
+    check: Check,
+    group_name: &str,
+    parameter: &str,
+) {
+    use pywr_core::test_utils::compare_multi_scenario_with_reference;
+    use std::io::Write;
+
+    if matches!(check, Check::Skip) {
+        return;
+    }
+
+    let comparison = compare_multi_scenario_with_reference(model, config, &ClpSolverSettings::default());
+    let timings = &comparison.solver_timings;
+    let iterations = &timings.iterations;
+
+    eprintln!(
+        "{group_name}/{parameter}: iterations min={} mean={:.2} max={} over {} programs; \
+         objective vs clp max rel diff={:.3e} abs diff={:.3e}; max flow diff={:.3e}",
+        iterations.min().unwrap_or(0),
+        iterations.mean().unwrap_or(f64::NAN),
+        iterations.max().unwrap_or(0),
+        iterations.solves(),
+        comparison.max_objective_rel_diff,
+        comparison.max_objective_abs_diff,
+        comparison.max_flow_abs_diff,
+    );
+
+    if let Some(path) = std::env::var_os("PYWR_BENCH_STATS") {
+        let record = serde_json::json!({
+            "group": group_name,
+            "parameter": parameter,
+            "solver": config.name(),
+            "programs": iterations.solves(),
+            "iterations": {
+                "total": iterations.total(),
+                "min": iterations.min(),
+                "mean": iterations.mean(),
+                "max": iterations.max(),
+            },
+            // Summed over the chunks of scenarios, so with more than one thread this is
+            // more than the elapsed time.
+            "seconds": {
+                "update_objective": timings.update_objective.as_secs_f64(),
+                "update_constraints": timings.update_constraints.as_secs_f64(),
+                "solve": timings.solve.as_secs_f64(),
+                "save_solution": timings.save_solution.as_secs_f64(),
+            },
+            "vs_clp": {
+                "max_objective_rel_diff": comparison.max_objective_rel_diff,
+                "max_objective_abs_diff": comparison.max_objective_abs_diff,
+                "max_flow_abs_diff": comparison.max_flow_abs_diff,
+            },
+        });
+
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .expect("Failed to open the file named by PYWR_BENCH_STATS.");
+        writeln!(file, "{record}").expect("Failed to write to the file named by PYWR_BENCH_STATS.");
+    }
+
+    if let Check::Assert { max_rel_diff } = check {
+        assert!(
+            comparison.max_objective_rel_diff <= max_rel_diff,
+            "{group_name}/{parameter}: the objective differs from Clp's by {:.3e}, which is more than {max_rel_diff:.1e}.",
+            comparison.max_objective_rel_diff,
+        );
+    }
 }
 
 enum BenchmarkSolverConfig {
@@ -226,7 +389,17 @@ fn default_solver_setups() -> Vec<SolverSetup> {
 fn bench_system_size(c: &mut Criterion) {
     let solver_setups = default_solver_setups();
 
-    random_benchmark(c, "random-models-size", &[10, 20, 50], &[5], &[1], &solver_setups, None)
+    random_benchmark(
+        c,
+        "random-models-size",
+        &[10, 20, 50],
+        &[5],
+        &[1],
+        &solver_setups,
+        None,
+        SamplingMode::Auto,
+        DEFAULT_CHECK,
+    )
 }
 
 /// Single thread small scenario benchmarks
@@ -242,6 +415,8 @@ fn bench_scenarios(c: &mut Criterion) {
         &scenarios,
         &solver_setups,
         Some(10),
+        SamplingMode::Auto,
+        DEFAULT_CHECK,
     )
 }
 
@@ -305,6 +480,8 @@ fn bench_threads(c: &mut Criterion) {
         &[256, 32768],
         &solver_setups,
         Some(10),
+        SamplingMode::Auto,
+        Check::Skip,
     )
 }
 
@@ -350,6 +527,8 @@ fn bench_ipm_convergence(c: &mut Criterion) {
         &[256, 32768],
         &solver_setups,
         Some(10),
+        SamplingMode::Auto,
+        Check::Report,
     )
 }
 
@@ -384,6 +563,8 @@ fn bench_ocl_chunks(c: &mut Criterion) {
         &[32768],
         &solver_setups,
         Some(10),
+        SamplingMode::Auto,
+        Check::Skip,
     )
 }
 
@@ -454,11 +635,62 @@ fn bench_hyper_scenarios(c: &mut Criterion) {
         &scenarios,
         &solver_setups,
         Some(10),
+        SamplingMode::Auto,
+        Check::Skip,
     )
+}
+
+/// A short benchmark for use while developing the interior point solvers.
+///
+/// This covers two sizes of model and two numbers of scenarios with the default settings of
+/// the SIMD solver, and of Clp for reference. The OpenCL solver is only run on the smaller
+/// model because it is much slower at these numbers of scenarios. Each run is timed ten times.
+/// It is meant to finish in a few minutes so it can be run after every change.
+fn bench_ipm_dev(c: &mut Criterion) {
+    let solver_setups = vec![
+        SolverSetup {
+            config: BuiltInSolverConfig::Clp(ClpSolverSettings::default()).into(),
+            label: "".to_string(),
+        },
+        #[cfg(feature = "ipm-simd")]
+        SolverSetup {
+            config: BuiltInMultiStateSolverConfig::SimdIpm(SimdIpmSolverSettings::default()).into(),
+            label: "".to_string(),
+        },
+    ];
+
+    random_benchmark(
+        c,
+        "random-models-ipm-dev",
+        &[20, 50],
+        &[5],
+        &[64, 256],
+        &solver_setups,
+        Some(10),
+        SamplingMode::Flat,
+        DEFAULT_CHECK,
+    );
+
+    #[cfg(feature = "ipm-ocl")]
+    random_benchmark(
+        c,
+        "random-models-ipm-dev",
+        &[20],
+        &[5],
+        &[64, 256],
+        &[SolverSetup {
+            config: BuiltInMultiStateSolverConfig::ClIpmF64(ClIpmSolverSettings::default()).into(),
+            label: "".to_string(),
+        }],
+        Some(10),
+        SamplingMode::Flat,
+        DEFAULT_CHECK,
+    );
 }
 
 criterion_group!(
     benches,
+    bench_ipm_dev,
     bench_system_size,
     bench_scenarios,
     bench_threads,

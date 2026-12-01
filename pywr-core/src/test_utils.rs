@@ -530,7 +530,7 @@ fn check_features_and_run_multi<C>(
     model: &Model,
     solver_config: &C,
     expect_features: bool,
-    _expected_outputs: &[Box<dyn VerifyExpected>],
+    expected_outputs: &[Box<dyn VerifyExpected>],
 ) where
     C: MultiStateSolverConfig + Default,
 {
@@ -545,7 +545,12 @@ fn check_features_and_run_multi<C>(
         );
         model
             .run_multi_scenario(solver_config)
-            .unwrap_or_else(|_| panic!("Failed to solve with: {}", solver_config.name()));
+            .unwrap_or_else(|e| panic!("Failed to solve with {}: {}", solver_config.name(), e));
+
+        // Verify any expected outputs
+        for expected_output in expected_outputs {
+            expected_output.verify();
+        }
     } else {
         assert!(
             !has_features,
@@ -704,6 +709,130 @@ pub fn make_random_model_builder<R: Rng>(
     ModelBuilder::new(domain, network_builder)
 }
 
+/// How closely a multi-scenario solver agrees with a reference solver on one model.
+#[derive(Debug, Clone)]
+pub struct MultiScenarioComparison {
+    /// The largest absolute difference in objective over every time-step and scenario.
+    pub max_objective_abs_diff: f64,
+    /// The largest difference in objective relative to `max(1, |reference objective|)`.
+    pub max_objective_rel_diff: f64,
+    /// The largest absolute difference in the flow on one edge. This is not expected to be
+    /// small where a linear program has more than one optimal solution.
+    pub max_flow_abs_diff: f64,
+    /// The number of linear programs compared (time-steps multiplied by scenarios).
+    pub num_compared: usize,
+    /// The timings and iteration counts of the multi-scenario solver.
+    pub solver_timings: crate::solvers::SolverTimings,
+}
+
+/// The total cost of the flows in `state`, which is the objective the solvers minimise.
+pub fn objective_value(model: &Model, timestep: &crate::timestep::Timestep, state: &crate::state::State) -> f64 {
+    let network = model.network();
+    network
+        .edges()
+        .iter()
+        .map(|edge| {
+            let cost = edge
+                .cost(network.nodes(), network, timestep, state)
+                .expect("Failed to get edge cost.");
+            let flow = state
+                .get_network_state()
+                .get_edge_flow(&edge.index())
+                .expect("Failed to get edge flow.");
+            cost * flow
+        })
+        .sum()
+}
+
+/// Run a model with a multi-scenario solver and a reference solver, and compare the objective
+/// they reach at every time-step and scenario.
+///
+/// The two runs are stepped together. Each solver's objective is computed from its own state,
+/// so in a model with storage the two runs can drift apart over time.
+pub fn compare_multi_scenario_with_reference<C, R>(
+    model: &Model,
+    solver_config: &C,
+    reference_config: &R,
+) -> MultiScenarioComparison
+where
+    C: crate::solvers::MultiStateSolverConfig,
+    R: crate::solvers::SolverConfig,
+{
+    use crate::models::ModelTimings;
+
+    let mut state = model
+        .setup_multi_scenario(solver_config)
+        .expect("Failed to setup the model with the multi-scenario solver.");
+    let mut ref_state = model
+        .setup(reference_config)
+        .expect("Failed to setup the model with the reference solver.");
+
+    let mut timings = ModelTimings::new_without_component_timings();
+    let mut ref_timings = ModelTimings::new_without_component_timings();
+
+    let num_threads = if solver_config.parallel() {
+        solver_config.threads()
+    } else {
+        1
+    };
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(num_threads)
+        .build()
+        .expect("Failed to build thread pool.");
+    // The reference run always uses every thread; its speed is not being measured.
+    let ref_pool = rayon::ThreadPoolBuilder::new()
+        .build()
+        .expect("Failed to build thread pool.");
+
+    let mut comparison = MultiScenarioComparison {
+        max_objective_abs_diff: 0.0,
+        max_objective_rel_diff: 0.0,
+        max_flow_abs_diff: 0.0,
+        num_compared: 0,
+        solver_timings: Default::default(),
+    };
+
+    for timestep in model.domain().time().timesteps() {
+        model
+            .step_multi_scenario(&mut state, &pool, timings.network_timings_mut())
+            .expect("Failed to step the model with the multi-scenario solver.");
+        model
+            .step(&mut ref_state, Some(&ref_pool), ref_timings.network_timings_mut())
+            .expect("Failed to step the model with the reference solver.");
+
+        for scenario_index in model.domain().scenarios().indices() {
+            let scenario_state = state.network_state().state(scenario_index);
+            let ref_scenario_state = ref_state.network_state().state(scenario_index);
+
+            let objective = objective_value(model, timestep, scenario_state);
+            let ref_objective = objective_value(model, timestep, ref_scenario_state);
+
+            let abs_diff = (objective - ref_objective).abs();
+            comparison.max_objective_abs_diff = comparison.max_objective_abs_diff.max(abs_diff);
+            comparison.max_objective_rel_diff = comparison
+                .max_objective_rel_diff
+                .max(abs_diff / ref_objective.abs().max(1.0));
+
+            for edge in model.network().edges() {
+                let flow = scenario_state
+                    .get_network_state()
+                    .get_edge_flow(&edge.index())
+                    .expect("Failed to get edge flow.");
+                let ref_flow = ref_scenario_state
+                    .get_network_state()
+                    .get_edge_flow(&edge.index())
+                    .expect("Failed to get edge flow.");
+                comparison.max_flow_abs_diff = comparison.max_flow_abs_diff.max((flow - ref_flow).abs());
+            }
+
+            comparison.num_compared += 1;
+        }
+    }
+
+    comparison.solver_timings = timings.network_timings().solver_timings().clone();
+    comparison
+}
+
 pub fn arrow_linspace_f64(start: f64, end: f64, num: usize) -> Float64Array {
     let step = (end - start) / (num - 1) as f64;
     Float64Array::from_iter((0..num).map(|i| start + i as f64 * step))
@@ -756,6 +885,40 @@ mod tests {
 
         let settings = SimdIpmSolverSettings::default();
         model.run_multi_scenario(&settings).expect("Failed to run model!");
+    }
+
+    /// The interior point method should reach the same objective as a simplex solver.
+    #[cfg(all(feature = "ipm-simd", feature = "clp"))]
+    #[test]
+    fn test_random_model_matches_reference() {
+        use super::{compare_multi_scenario_with_reference, make_random_model_builder};
+        use crate::solvers::{ClpSolverSettings, SimdIpmSolverSettings};
+        use rand::SeedableRng;
+        use rand_chacha::ChaCha8Rng;
+
+        // Ten scenarios do not divide into the four SIMD lanes, so this covers a padded chunk.
+        let n_sc = 10;
+        let mut rng = ChaCha8Rng::seed_from_u64(0);
+        let model = make_random_model_builder(20, 5, n_sc, &mut rng)
+            .build()
+            .expect("Failed to build random model.");
+
+        let comparison = compare_multi_scenario_with_reference(
+            &model,
+            &SimdIpmSolverSettings::default(),
+            &ClpSolverSettings::default(),
+        );
+
+        let num_timesteps = model.domain().time().timesteps().len();
+        assert_eq!(comparison.num_compared, num_timesteps * n_sc);
+        assert_eq!(
+            comparison.solver_timings.iterations.solves() as usize,
+            num_timesteps * n_sc
+        );
+        assert!(
+            comparison.max_objective_rel_diff < 1e-6,
+            "Objective differs from the reference: {comparison:#?}"
+        );
     }
 
     #[test]
