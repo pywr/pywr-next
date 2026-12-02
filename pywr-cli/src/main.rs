@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use log::info;
-use pywr_core::models::RunMetadata;
+use pywr_core::models::{Model, ModelTimings, MultiNetworkModel, MultiNetworkModelTimings, RunMetadata};
 #[cfg(feature = "cbc")]
 use pywr_core::solvers::{CbcSolverSettings, CbcSolverSettingsBuilder};
 #[cfg(feature = "ipm-ocl")]
@@ -115,6 +115,9 @@ enum Commands {
         /// Name of the run, recorded in the metadata of the run's outputs.
         #[arg(long)]
         run_name: Option<String>,
+        /// Collect and report the time spent in each component. This slows the run down.
+        #[arg(long, default_value_t = false)]
+        component_timings: bool,
     },
     RunMulti {
         /// Path to Pywr model JSON.
@@ -132,6 +135,9 @@ enum Commands {
         /// Name of the run, recorded in the metadata of the run's outputs.
         #[arg(long)]
         run_name: Option<String>,
+        /// Collect and report the time spent in each component. This slows the run down.
+        #[arg(long, default_value_t = false)]
+        component_timings: bool,
     },
     RunRandom {
         num_systems: usize,
@@ -178,6 +184,9 @@ enum Commands {
         /// Name of the run, recorded in the metadata of the run's outputs.
         #[arg(long)]
         run_name: Option<String>,
+        /// Collect and report the time spent in each component. This slows the run down.
+        #[arg(long, default_value_t = false)]
+        component_timings: bool,
     },
     // InitProject {
     //     /// Location to initialise the project directory.
@@ -236,6 +245,7 @@ fn main() -> Result<()> {
             threads,
             ignore_feature_requirements,
             run_name,
+            component_timings,
         } => run(
             model,
             solver,
@@ -244,6 +254,7 @@ fn main() -> Result<()> {
             *threads,
             *ignore_feature_requirements,
             run_name.clone(),
+            *component_timings,
         )?,
         Commands::RunMulti {
             model,
@@ -252,12 +263,14 @@ fn main() -> Result<()> {
             output_path,
             threads: _,
             run_name,
+            component_timings,
         } => run_multi(
             model,
             solver,
             data_path.as_deref(),
             output_path.as_deref(),
             run_name.clone(),
+            *component_timings,
         )?,
         Commands::RunRandom {
             num_systems,
@@ -278,6 +291,7 @@ fn main() -> Result<()> {
             threads,
             ignore_feature_requirements,
             run_name,
+            component_timings,
         } => run_project(
             project,
             definition,
@@ -287,6 +301,7 @@ fn main() -> Result<()> {
             *threads,
             *ignore_feature_requirements,
             run_name.clone(),
+            *component_timings,
         )?,
         // Commands::InitProject {
         //     location,
@@ -394,9 +409,41 @@ fn handle_conversion_errors(errors: &[ComponentConversionError], stop_on_error: 
     Ok(())
 }
 
+/// The timings to collect when running a model.
+trait RunTimings {
+    type Timings;
+
+    /// Timings that include the time spent in each component if `component_timings` is true.
+    fn run_timings(&self, component_timings: bool) -> Self::Timings;
+}
+
+impl RunTimings for Model {
+    type Timings = ModelTimings;
+
+    fn run_timings(&self, component_timings: bool) -> ModelTimings {
+        if component_timings {
+            ModelTimings::new_with_component_timings(self)
+        } else {
+            ModelTimings::new_without_component_timings()
+        }
+    }
+}
+
+impl RunTimings for MultiNetworkModel {
+    type Timings = MultiNetworkModelTimings;
+
+    fn run_timings(&self, component_timings: bool) -> MultiNetworkModelTimings {
+        if component_timings {
+            MultiNetworkModelTimings::new_with_component_timings(self)
+        } else {
+            MultiNetworkModelTimings::new_without_component_timings(self)
+        }
+    }
+}
+
 /// Run `$model`, a `Model` or `MultiNetworkModel`, with the given solver settings.
 macro_rules! run_with_solver {
-    ($model:expr, $solver:expr, $threads:expr, $ignore_feature_requirements:expr) => {
+    ($model:expr, $solver:expr, $threads:expr, $ignore_feature_requirements:expr, $component_timings:expr) => {
         match *$solver {
             Solver::Clp => {
                 let mut settings_builder = ClpSolverSettingsBuilder::default();
@@ -408,7 +455,7 @@ macro_rules! run_with_solver {
                     settings_builder = settings_builder.ignore_feature_requirements();
                 }
                 let settings = settings_builder.build();
-                $model.run(&settings)
+                $model.run_with_timings(&settings, $model.run_timings($component_timings))
             }
             #[cfg(feature = "cbc")]
             Solver::Cbc => {
@@ -421,7 +468,7 @@ macro_rules! run_with_solver {
                     settings_builder = settings_builder.ignore_feature_requirements();
                 }
                 let settings = settings_builder.build();
-                $model.run(&settings)
+                $model.run_with_timings(&settings, $model.run_timings($component_timings))
             }
             #[cfg(feature = "highs")]
             Solver::Highs => {
@@ -434,7 +481,7 @@ macro_rules! run_with_solver {
                     settings_builder = settings_builder.ignore_feature_requirements();
                 }
                 let settings = settings_builder.build();
-                $model.run(&settings)
+                $model.run_with_timings(&settings, $model.run_timings($component_timings))
             }
             #[cfg(feature = "ipm-ocl")]
             Solver::CLIPMF32 => {
@@ -448,7 +495,7 @@ macro_rules! run_with_solver {
                 }
 
                 let settings = settings_builder.build();
-                $model.run_multi_scenario(&settings)
+                $model.run_multi_scenario_with_timings(&settings, $model.run_timings($component_timings))
             }
             #[cfg(feature = "ipm-ocl")]
             Solver::CLIPMF64 => {
@@ -462,7 +509,7 @@ macro_rules! run_with_solver {
                 }
 
                 let settings = settings_builder.build();
-                $model.run_multi_scenario(&settings)
+                $model.run_multi_scenario_with_timings(&settings, $model.run_timings($component_timings))
             }
             #[cfg(feature = "ipm-simd")]
             Solver::IpmSimd => {
@@ -476,7 +523,7 @@ macro_rules! run_with_solver {
                 }
 
                 let settings = settings_builder.build();
-                $model.run_multi_scenario(&settings)
+                $model.run_multi_scenario_with_timings(&settings, $model.run_timings($component_timings))
             }
             #[cfg(feature = "microlp")]
             Solver::Microlp => {
@@ -489,7 +536,7 @@ macro_rules! run_with_solver {
                     settings_builder = settings_builder.ignore_feature_requirements();
                 }
                 let settings = settings_builder.build();
-                $model.run(&settings)
+                $model.run_with_timings(&settings, $model.run_timings($component_timings))
             }
         }
     };
@@ -518,6 +565,7 @@ fn with_network_report(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     path: &Path,
     solver: &Solver,
@@ -526,6 +574,7 @@ fn run(
     threads: usize,
     ignore_feature_requirements: bool,
     run_name: Option<String>,
+    component_timings: bool,
 ) -> Result<()> {
     create_output_dir(output_path)?;
     let schema_v2 = ModelSchema::from_path(path).with_context(|| format!("Failed to load model: {path:?}"))?;
@@ -544,7 +593,8 @@ fn run(
     }
     let model = builder.build().context("Failed to build the model")?;
 
-    run_with_solver!(model, solver, threads, ignore_feature_requirements).context("Failed to run the model")?;
+    run_with_solver!(model, solver, threads, ignore_feature_requirements, component_timings)
+        .context("Failed to run the model")?;
 
     Ok(())
 }
@@ -555,6 +605,7 @@ fn run_multi(
     data_path: Option<&Path>,
     output_path: Option<&Path>,
     run_name: Option<String>,
+    component_timings: bool,
 ) -> Result<()> {
     create_output_dir(output_path)?;
     let schema_v2 =
@@ -574,20 +625,21 @@ fn run_multi(
     }
     let model = builder.build().context("Failed to build the model")?;
 
+    let timings = model.run_timings(component_timings);
     match *solver {
-        Solver::Clp => model.run(&ClpSolverSettings::default()),
+        Solver::Clp => model.run_with_timings(&ClpSolverSettings::default(), timings),
         #[cfg(feature = "highs")]
-        Solver::Highs => model.run(&HighsSolverSettings::default()),
+        Solver::Highs => model.run_with_timings(&HighsSolverSettings::default(), timings),
         #[cfg(feature = "cbc")]
-        Solver::Cbc => model.run(&CbcSolverSettings::default()),
+        Solver::Cbc => model.run_with_timings(&CbcSolverSettings::default(), timings),
         #[cfg(feature = "ipm-ocl")]
-        Solver::CLIPMF32 => model.run_multi_scenario(&ClIpmF32Settings::default()),
+        Solver::CLIPMF32 => model.run_multi_scenario_with_timings(&ClIpmF32Settings::default(), timings),
         #[cfg(feature = "ipm-ocl")]
-        Solver::CLIPMF64 => model.run_multi_scenario(&ClIpmF64Settings::default()),
+        Solver::CLIPMF64 => model.run_multi_scenario_with_timings(&ClIpmF64Settings::default(), timings),
         #[cfg(feature = "ipm-simd")]
-        Solver::IpmSimd => model.run_multi_scenario(&SimdIpmSolverSettings::default()),
+        Solver::IpmSimd => model.run_multi_scenario_with_timings(&SimdIpmSolverSettings::default(), timings),
         #[cfg(feature = "microlp")]
-        Solver::Microlp => model.run(&MicroLpSolverSettings::default()),
+        Solver::Microlp => model.run_with_timings(&MicroLpSolverSettings::default(), timings),
     }
     .context("Failed to run the model")?;
 
@@ -669,6 +721,7 @@ fn run_project(
     threads: usize,
     ignore_feature_requirements: bool,
     run_name: Option<String>,
+    component_timings: bool,
 ) -> Result<()> {
     create_output_dir(output_path)?;
     let project = pywr_project::Project::open(path).with_context(|| format!("Failed to open project: {path:?}"))?;
@@ -703,7 +756,8 @@ fn run_project(
                 .map_err(with_network_report)?;
             builder.run_metadata(run_metadata);
             let model = builder.build().context("Failed to build the model")?;
-            run_with_solver!(model, solver, threads, ignore_feature_requirements).context("Failed to run the model")?;
+            run_with_solver!(model, solver, threads, ignore_feature_requirements, component_timings)
+                .context("Failed to run the model")?;
         }
         pywr_project::Composed::MultiModel(composed) => {
             let schema = composed
@@ -718,7 +772,8 @@ fn run_project(
                 .map_err(with_network_report)?;
             builder.run_metadata(run_metadata);
             let model = builder.build().context("Failed to build the model")?;
-            run_with_solver!(model, solver, threads, ignore_feature_requirements).context("Failed to run the model")?;
+            run_with_solver!(model, solver, threads, ignore_feature_requirements, component_timings)
+                .context("Failed to run the model")?;
         }
     }
 
