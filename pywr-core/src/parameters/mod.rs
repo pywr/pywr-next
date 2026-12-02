@@ -2514,7 +2514,8 @@ impl ParameterCollection {
         }
 
         for p in &self.general_before_order {
-            let start = Instant::now();
+            // Only read the clock when timings are being collected; it is relatively expensive.
+            let start = timings.is_some().then(Instant::now);
             match p {
                 GeneralBeforeScheduleEntry::F64 {
                     index,
@@ -2549,7 +2550,7 @@ impl ParameterCollection {
                             },
                         )?;
 
-                    if let Some(timings) = timings.as_deref_mut() {
+                    if let (Some(timings), Some(start)) = (timings.as_deref_mut(), start) {
                         unsafe {
                             timings.general_f64.get_unchecked_mut(*index.deref()).before += start.elapsed();
                         }
@@ -2588,7 +2589,7 @@ impl ParameterCollection {
                             },
                         )?;
 
-                    if let Some(timings) = timings.as_deref_mut() {
+                    if let (Some(timings), Some(start)) = (timings.as_deref_mut(), start) {
                         unsafe {
                             timings.general_u64.get_unchecked_mut(*index.deref()).before += start.elapsed();
                         }
@@ -2627,7 +2628,7 @@ impl ParameterCollection {
                             },
                         )?;
 
-                    if let Some(timings) = timings.as_deref_mut() {
+                    if let (Some(timings), Some(start)) = (timings.as_deref_mut(), start) {
                         unsafe {
                             timings.general_multi.get_unchecked_mut(*index.deref()).before += start.elapsed();
                         }
@@ -2656,7 +2657,8 @@ impl ParameterCollection {
         }
 
         for p in &self.general_after_order {
-            let start = Instant::now();
+            // Only read the clock when timings are being collected; it is relatively expensive.
+            let start = timings.is_some().then(Instant::now);
             match p {
                 GeneralAfterScheduleEntry::F64 { index, op } => {
                     // Find the internal state
@@ -2699,7 +2701,7 @@ impl ParameterCollection {
                         }
                     }
 
-                    if let Some(timings) = timings.as_deref_mut() {
+                    if let (Some(timings), Some(start)) = (timings.as_deref_mut(), start) {
                         unsafe {
                             timings.general_f64.get_unchecked_mut(*index.deref()).after += start.elapsed();
                         }
@@ -2746,7 +2748,7 @@ impl ParameterCollection {
                         }
                     }
 
-                    if let Some(timings) = timings.as_deref_mut() {
+                    if let (Some(timings), Some(start)) = (timings.as_deref_mut(), start) {
                         unsafe {
                             timings.general_u64.get_unchecked_mut(*index.deref()).after += start.elapsed();
                         }
@@ -2793,7 +2795,7 @@ impl ParameterCollection {
                         }
                     }
 
-                    if let Some(timings) = timings.as_deref_mut() {
+                    if let (Some(timings), Some(start)) = (timings.as_deref_mut(), start) {
                         unsafe {
                             timings.general_multi.get_unchecked_mut(*index.deref()).after += start.elapsed();
                         }
