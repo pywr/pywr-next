@@ -5,7 +5,7 @@ use super::{
     GeneralParameterEntry, MaybeBuiltParameter, Parameter, ParameterBuildError, ParameterBuilder, ParameterName,
     ParameterState, SimpleParameter, SimpleParameterContext,
 };
-use crate::agg_funcs::AggFuncU64;
+use crate::agg_funcs::{AggFuncU64, AggValues};
 use crate::metric::{
     ConstantMetricU64, MetricConsumerPhase, MetricU64, SimpleMetricU64, UnresolvedMetricU64,
     try_into_constant_metrics_u64, try_into_simple_metrics_u64,
@@ -17,9 +17,6 @@ use crate::resolve_metric_u64_vec;
 use crate::scenario::ScenarioIndex;
 use crate::state::ConstParameterValues;
 use std::fmt::Debug;
-
-/// Values collected for aggregation; stored inline (no heap allocation) for small numbers of metrics.
-type AggValues<T> = smallvec::SmallVec<[T; 8]>;
 
 #[derive(Debug)]
 pub struct AggregatedIndexParameter<M> {
