@@ -236,8 +236,13 @@ pub struct MultiNetworkModelTimings {
 }
 
 impl MultiNetworkModelTimings {
-    fn new_with_component_timings(entries: &[MultiNetworkEntry]) -> Self {
-        let network_timings = entries
+    /// Timings for each network of `model`, including the time spent in each component.
+    ///
+    /// Collecting these adds overhead to every component calculation, so only use them to
+    /// profile a model.
+    pub fn new_with_component_timings(model: &MultiNetworkModel) -> Self {
+        let network_timings = model
+            .networks
             .iter()
             .map(|e| (e.name.clone(), NetworkTimings::new_with_component_timings(&e.network)))
             .collect();
@@ -757,12 +762,31 @@ impl MultiNetworkModel {
     /// Run the model through the given time-steps.
     ///
     /// This method will setup state and solvers, and then run the model through the time-steps.
+    /// It does not collect the time spent in each component; use
+    /// [`MultiNetworkModel::run_with_timings`] for that.
     pub fn run<C>(&self, solver_config: &C) -> Result<MultiNetworkModelResult, MultiNetworkModelRunError>
     where
         C: SolverConfig,
     {
+        self.run_with_timings(
+            solver_config,
+            MultiNetworkModelTimings::new_without_component_timings(self),
+        )
+    }
+
+    /// Run the model through the given time-steps, collecting `timings`.
+    ///
+    /// Use [`MultiNetworkModelTimings::new_with_component_timings`] to profile the time spent in
+    /// each component.
+    pub fn run_with_timings<C>(
+        &self,
+        solver_config: &C,
+        mut timings: MultiNetworkModelTimings,
+    ) -> Result<MultiNetworkModelResult, MultiNetworkModelRunError>
+    where
+        C: SolverConfig,
+    {
         let mut state = self.setup(solver_config)?;
-        let mut timings = MultiNetworkModelTimings::new_with_component_timings(&self.networks);
 
         self.run_with_state(&mut state, solver_config, &mut timings)?;
 
@@ -802,12 +826,31 @@ impl MultiNetworkModel {
     /// Run the model through the given time-steps.
     ///
     /// This method will setup state and solvers, and then run the model through the time-steps.
+    /// It does not collect the time spent in each component; use
+    /// [`MultiNetworkModel::run_multi_scenario_with_timings`] for that.
     pub fn run_multi_scenario<C>(&self, solver_config: &C) -> Result<MultiNetworkModelResult, MultiNetworkModelRunError>
     where
         C: MultiStateSolverConfig,
     {
+        self.run_multi_scenario_with_timings(
+            solver_config,
+            MultiNetworkModelTimings::new_without_component_timings(self),
+        )
+    }
+
+    /// Run the model through the given time-steps, collecting `timings`.
+    ///
+    /// Use [`MultiNetworkModelTimings::new_with_component_timings`] to profile the time spent in
+    /// each component.
+    pub fn run_multi_scenario_with_timings<C>(
+        &self,
+        solver_config: &C,
+        mut timings: MultiNetworkModelTimings,
+    ) -> Result<MultiNetworkModelResult, MultiNetworkModelRunError>
+    where
+        C: MultiStateSolverConfig,
+    {
         let mut state = self.setup_multi_scenario(solver_config)?;
-        let mut timings = MultiNetworkModelTimings::new_with_component_timings(&self.networks);
 
         self.run_multi_scenario_with_state(&mut state, solver_config, &mut timings)?;
 
@@ -1103,7 +1146,7 @@ mod tests {
             .setup(&ClpSolverSettings::default())
             .expect("Failed to setup multi1-model.");
 
-        let mut timings = MultiNetworkModelTimings::new_with_component_timings(&multi_model.networks);
+        let mut timings = MultiNetworkModelTimings::new_with_component_timings(&multi_model);
 
         multi_model
             .step(&mut state, None, &mut timings)
