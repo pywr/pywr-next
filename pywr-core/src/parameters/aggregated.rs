@@ -16,6 +16,9 @@ use crate::scenario::ScenarioIndex;
 use crate::state::ConstParameterValues;
 use std::fmt::Debug;
 
+/// Values collected for aggregation; stored inline (no heap allocation) for small numbers of metrics.
+type AggValues<T> = smallvec::SmallVec<[T; 8]>;
+
 #[derive(Debug)]
 pub struct AggregatedParameter<M> {
     meta: ParameterMeta,
@@ -51,7 +54,7 @@ impl GeneralBeforeParameter<f64> for AggregatedParameter<MetricF64> {
             .metrics
             .iter()
             .map(|p| p.get_value(ctx.network, ctx.state))
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<AggValues<f64>, _>>()?;
 
         Ok(self.agg_func.calc_iter_f64(&values)?)
     }
@@ -67,7 +70,7 @@ impl GeneralAfterParameter<f64> for AggregatedParameter<MetricF64> {
             .metrics
             .iter()
             .map(|p| p.get_value(ctx.network, ctx.state))
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<AggValues<f64>, _>>()?;
 
         Ok(self.agg_func.calc_iter_f64(&values)?)
     }
@@ -83,7 +86,7 @@ impl SimpleParameter<f64> for AggregatedParameter<SimpleMetricF64> {
             .metrics
             .iter()
             .map(|p| p.get_value(ctx.values))
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<AggValues<f64>, _>>()?;
 
         Ok(self.agg_func.calc_iter_f64(&values)?)
     }
@@ -106,7 +109,7 @@ impl ConstParameter<f64> for AggregatedParameter<ConstantMetricF64> {
             .metrics
             .iter()
             .map(|p| p.get_value(values))
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<AggValues<f64>, _>>()?;
 
         Ok(self.agg_func.calc_iter_f64(&values)?)
     }
