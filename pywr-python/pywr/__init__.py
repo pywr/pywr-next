@@ -115,11 +115,13 @@ def run_from_path(
     data_path: Path | None = None,
     output_path: Path | None = None,
     solver: str = "clp",
+    component_timings: bool = False,
 ):
     """Load and run a Pywr model from a file path.
 
     If the `data_path` and `output_path` are not specified, they will be set to the
-    directory containing the model file.
+    directory containing the model file. Set `component_timings` to collect and report
+    the time spent in each component, which slows the run down.
     """
 
     if data_path is None:
@@ -129,4 +131,4 @@ def run_from_path(
 
     schema = ModelSchema.from_path(filename)
     model = schema.build(data_path=data_path, output_path=output_path)
-    model.run(solver)
+    model.run(solver, component_timings=component_timings)

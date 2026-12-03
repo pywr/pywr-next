@@ -37,7 +37,7 @@ use std::fmt;
 use std::fmt::{Display, Formatter};
 use std::ops::Deref;
 use std::slice::{Iter, IterMut};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 use thiserror::Error;
 
@@ -98,20 +98,75 @@ impl RunDuration {
 }
 
 /// Collect timing information for component of a network.
-#[derive(Clone)]
 pub struct ComponentTimings {
-    /// Timing information for parameters.
-    parameters: Option<ParameterTimings>,
+    /// Timing information for parameters, if it is being collected.
+    ///
+    /// There is one entry for each thread that steps the network, which only that thread uses,
+    /// so the locks are never contended.
+    parameters: Option<Vec<Mutex<ParameterTimings>>>,
     /// Total time spent in component calculations.
     total: Duration,
+}
+
+impl Clone for ComponentTimings {
+    fn clone(&self) -> Self {
+        Self {
+            parameters: self.parameters.as_ref().map(|slots| {
+                slots
+                    .iter()
+                    .map(|slot| Mutex::new(slot.lock().unwrap_or_else(PoisonError::into_inner).clone()))
+                    .collect()
+            }),
+            total: self.total,
+        }
+    }
 }
 
 impl ComponentTimings {
     pub fn new(parameters: Option<ParameterTimings>) -> Self {
         Self {
-            parameters,
+            parameters: parameters.map(|p| vec![Mutex::new(p)]),
             total: Default::default(),
         }
+    }
+
+    /// Ensure there is an entry of parameter timings for each of `num_threads` threads.
+    ///
+    /// This has no effect if parameter timings are not being collected.
+    fn reserve_parameter_slots(&mut self, num_threads: usize, collection: &ParameterCollection) {
+        if let Some(slots) = self.parameters.as_mut() {
+            while slots.len() < num_threads {
+                slots.push(Mutex::new(ParameterTimings::from_collection(collection)));
+            }
+        }
+    }
+
+    /// The parameter timings for a network being stepped on a single thread.
+    fn first_parameter_slot(&mut self) -> Option<&mut ParameterTimings> {
+        self.parameters
+            .as_mut()
+            .and_then(|slots| slots.first_mut())
+            .map(|slot| slot.get_mut().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The parameter timings of all threads added together.
+    pub fn parameters(&self) -> Result<Option<ParameterTimings>, ParameterCollectionIdMismatchError> {
+        let Some(slots) = self.parameters.as_ref() else {
+            return Ok(None);
+        };
+
+        let mut slots = slots
+            .iter()
+            .map(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner));
+        let Some(first) = slots.next() else {
+            return Ok(None);
+        };
+
+        let mut combined = first.clone();
+        for slot in slots {
+            combined.accumulate(&slot)?;
+        }
+        Ok(Some(combined))
     }
 
     /// Returns the slowest `n` components and their duration, if timing information is available.
@@ -122,10 +177,24 @@ impl ComponentTimings {
         n: usize,
         collection: &ParameterCollection,
     ) -> Result<Option<Vec<(ParameterName, ParameterTiming)>>, ParameterCollectionIdMismatchError> {
-        self.parameters
-            .as_ref()
+        self.parameters()?
             .map(|p| p.slowest_parameters_named(n, collection))
             .transpose()
+    }
+}
+
+/// Lock the parameter timings for the current Rayon thread, if they are being collected.
+///
+/// Returns `None` if the timings are already in use, which can only happen if a parameter
+/// calculation itself uses Rayon and this thread picks up another scenario while waiting. That
+/// calculation is then not timed rather than deadlocking.
+fn lock_parameter_slot(slots: Option<&[Mutex<ParameterTimings>]>) -> Option<MutexGuard<'_, ParameterTimings>> {
+    let slots = slots.filter(|s| !s.is_empty())?;
+    let slot = &slots[rayon::current_thread_index().unwrap_or(0) % slots.len()];
+    match slot.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
     }
 }
 
@@ -138,9 +207,16 @@ pub struct NetworkTimings {
     component_timings: ComponentTimings,
     recorder_saving: Duration,
     solve: SolverTimings,
+    /// Whether the component and solver timings are CPU time summed over several threads rather
+    /// than wall-clock time.
+    summed_over_threads: bool,
 }
 
 impl NetworkTimings {
+    /// Timings that include the time spent in each component.
+    ///
+    /// Collecting these adds overhead to every component calculation, so only use them to
+    /// profile a model.
     pub fn new_with_component_timings(network: &Network) -> Self {
         let parameter_timings = ParameterTimings::from_collection(&network.parameters);
         Self {
@@ -149,6 +225,7 @@ impl NetworkTimings {
             component_timings: ComponentTimings::new(Some(parameter_timings)),
             recorder_saving: Duration::ZERO,
             solve: SolverTimings::default(),
+            summed_over_threads: false,
         }
     }
 
@@ -159,6 +236,7 @@ impl NetworkTimings {
             component_timings: ComponentTimings::new(None),
             recorder_saving: Duration::ZERO,
             solve: SolverTimings::default(),
+            summed_over_threads: false,
         }
     }
 
@@ -179,6 +257,17 @@ impl NetworkTimings {
         self.timesteps_completed as f64 / self.total_step_duration.as_secs_f64()
     }
 
+    /// Timing information for component calculations.
+    pub fn component_timings(&self) -> &ComponentTimings {
+        &self.component_timings
+    }
+
+    /// Whether the component and solver timings are CPU time summed over several threads rather
+    /// than wall-clock time.
+    pub fn summed_over_threads(&self) -> bool {
+        self.summed_over_threads
+    }
+
     /// Print a summary of the timings to the log.
     pub fn print_table(&self, network: &Network) -> Result<(), ParameterCollectionIdMismatchError> {
         let total_duration = self.total_step_duration.as_secs_f64();
@@ -186,66 +275,69 @@ impl NetworkTimings {
         info!("{: <24} | {: <10.5} s", "Stepping total", total_duration);
         info!("{: <24} | {: <10.5} ts/s", "Stepping speed", self.speed());
 
-        info!(
-            "{: <24} | {: <10.5}s ({:5.2}%)",
-            "Components calcs",
-            self.component_timings.total.as_secs_f64(),
-            100.0 * self.component_timings.total.as_secs_f64() / total_duration,
-        );
+        // When the component and solver timings are summed over threads they can't be compared
+        // with the wall-clock total, so give them as a share of their own sum instead.
+        let (calc_total, calc_unit) = if self.summed_over_threads {
+            info!("Component and solver times are CPU time summed over all threads.");
+            (
+                self.component_timings.total.as_secs_f64() + self.solve.total().as_secs_f64(),
+                "% CPU",
+            )
+        } else {
+            (total_duration, "%")
+        };
 
-        info!(
-            "{: <24} | {: <10.5}s ({:5.2}%)",
-            "Recorder save",
-            self.recorder_saving.as_secs_f64(),
-            100.0 * self.recorder_saving.as_secs_f64() / total_duration,
-        );
+        let row = |name: &str, duration: Duration, total: f64, unit: &str| {
+            info!(
+                "{: <24} | {: <10.5}s ({:5.2}{})",
+                name,
+                duration.as_secs_f64(),
+                100.0 * duration.as_secs_f64() / total,
+                unit,
+            );
+        };
 
-        info!(
-            "{: <24} | {: <10.5}s ({:5.2}%)",
-            "Solver::obj update",
-            self.solve.update_objective.as_secs_f64(),
-            100.0 * self.solve.update_objective.as_secs_f64() / total_duration,
-        );
-
-        info!(
-            "{: <24} | {: <10.5}s ({:5.2}%)",
+        row("Components calcs", self.component_timings.total, calc_total, calc_unit);
+        row("Recorder save", self.recorder_saving, total_duration, "%");
+        row("Solver::obj update", self.solve.update_objective, calc_total, calc_unit);
+        row(
             "Solver::const update",
-            self.solve.update_constraints.as_secs_f64(),
-            100.0 * self.solve.update_constraints.as_secs_f64() / total_duration,
+            self.solve.update_constraints,
+            calc_total,
+            calc_unit,
         );
+        row("Solver::solve", self.solve.solve, calc_total, calc_unit);
+        row("Solver::result update", self.solve.save_solution, calc_total, calc_unit);
 
-        info!(
-            "{: <24} | {: <10.5}s ({:5.2}%)",
-            "Solver::solve",
-            self.solve.solve.as_secs_f64(),
-            100.0 * self.solve.solve.as_secs_f64() / total_duration,
-        );
+        // Difference between total and the parts counted in the timings. This is meaningless
+        // when the parts are summed over threads.
+        if !self.summed_over_threads {
+            let not_counted = total_duration
+                - self.component_timings.total.as_secs_f64()
+                - self.recorder_saving.as_secs_f64()
+                - self.solve.total().as_secs_f64();
 
-        info!(
-            "{: <24} | {: <10.5}s ({:5.2}%)",
-            "Solver::result update",
-            self.solve.save_solution.as_secs_f64(),
-            100.0 * self.solve.save_solution.as_secs_f64() / total_duration,
-        );
+            info!(
+                "{: <24} | {: <10.5}s ({:5.2}%)",
+                "Residual",
+                not_counted,
+                100.0 * not_counted / total_duration,
+            );
+        }
 
-        // Difference between total and the parts counted in the timings
-        let not_counted = total_duration
-            - self.component_timings.total.as_secs_f64()
-            - self.recorder_saving.as_secs_f64()
-            - self.solve.total().as_secs_f64();
+        if let Some(parameter_timings) = self.component_timings.parameters()? {
+            // Parameter timings are summed over threads in parallel runs, so give each as a
+            // share of the time spent in all parameters.
+            let parameters_total = parameter_timings.total().as_secs_f64();
+            let slowest = parameter_timings.slowest_parameters_named(10, &network.parameters)?;
+            if slowest.is_empty() {
+                return Ok(());
+            }
 
-        info!(
-            "{: <24} | {: <10.5}s ({:5.2}%)",
-            "Residual",
-            not_counted,
-            100.0 * not_counted / total_duration,
-        );
-
-        if let Some(slowest) = self.component_timings.slowest_components(10, &network.parameters)? {
             info!("Slowest components:");
             info!(
                 "  {: <24} | {: <10}  | {: <10}  | {: <10}  | {:5}",
-                "Component", "before", "after", "total", "% of total"
+                "Component", "before", "after", "total", "% of all parameters"
             );
             for (name, duration) in slowest {
                 info!(
@@ -254,7 +346,7 @@ impl NetworkTimings {
                     duration.before().as_secs_f64(),
                     duration.after().as_secs_f64(),
                     duration.total().as_secs_f64(),
-                    100.0 * duration.total().as_secs_f64() / total_duration,
+                    100.0 * duration.total().as_secs_f64() / parameters_total,
                 );
             }
         }
@@ -766,7 +858,7 @@ impl Network {
                         scenario_index,
                         current_state,
                         p_internal_states,
-                        Some(&mut timings.component_timings),
+                        timings.component_timings.first_parameter_slot(),
                     )?;
 
                     // State now contains updated parameter values BUT original network state
@@ -785,7 +877,7 @@ impl Network {
                         current_state,
                         p_internal_states,
                         ms_internal_states,
-                        Some(&mut timings.component_timings),
+                        timings.component_timings.first_parameter_slot(),
                     )?;
 
                     timings.component_timings.total += start_p_after.elapsed();
@@ -799,9 +891,11 @@ impl Network {
 
     /// Perform a single timestep in parallel using Rayon mutating the current state.
     ///
-    /// Note that the `timings` struct will be incremented with the timing information from
-    /// each scenario and therefore contain the total time across all parallel threads (i.e.
-    /// not overall wall-time).
+    /// Each scenario's components and solve run together on one thread, so their timings can't
+    /// be separated in wall-clock time. If more than one thread is used the `timings` struct is
+    /// incremented with the timing information from each scenario, and therefore contains the
+    /// total CPU time across all threads rather than wall-clock time. This is recorded in
+    /// [`NetworkTimings::summed_over_threads`].
     pub fn step_par<S>(
         &self,
         timestep: &Timestep,
@@ -813,6 +907,13 @@ impl Network {
     where
         S: Solver,
     {
+        let num_threads = rayon::current_num_threads();
+        timings.summed_over_threads |= num_threads > 1;
+        timings
+            .component_timings
+            .reserve_parameter_slots(num_threads, &self.parameters);
+        let parameter_slots = timings.component_timings.parameters.as_deref();
+
         // Collect all the timings from each parallel solve
         let step_times: Vec<_> = scenario_indices
             .par_iter()
@@ -823,8 +924,14 @@ impl Network {
             .map(
                 |((((scenario_index, current_state), p_internal_state), ms_internal_state), solver)| {
                     let start_p_calc = Instant::now();
-                    self.before(timestep, scenario_index, current_state, p_internal_state, None)
-                        .unwrap();
+                    self.before(
+                        timestep,
+                        scenario_index,
+                        current_state,
+                        p_internal_state,
+                        lock_parameter_slot(parameter_slots).as_deref_mut(),
+                    )
+                    .unwrap();
 
                     // State now contains updated parameter values BUT original network state
                     let mut parameter_calculation = start_p_calc.elapsed();
@@ -841,7 +948,7 @@ impl Network {
                         current_state,
                         p_internal_state,
                         ms_internal_state,
-                        None,
+                        lock_parameter_slot(parameter_slots).as_deref_mut(),
                     )
                     .unwrap();
 
@@ -862,6 +969,9 @@ impl Network {
     }
 
     /// Perform a single timestep with a multi1-state solver mutating the current state.
+    ///
+    /// The component calculations of all scenarios run in parallel before and after the solve,
+    /// and their total timings are the wall-clock time of each parallel phase.
     pub(crate) fn step_multi_scenario<S>(
         &self,
         timestep: &Timestep,
@@ -873,25 +983,29 @@ impl Network {
     where
         S: MultiStateSolver,
     {
-        // First compute all the updated state
+        timings
+            .component_timings
+            .reserve_parameter_slots(rayon::current_num_threads(), &self.parameters);
 
-        let p_calc_timings: Vec<_> = scenario_indices
+        // First compute all the updated state
+        let start_p_calc = Instant::now();
+        let parameter_slots = timings.component_timings.parameters.as_deref();
+        scenario_indices
             .par_iter()
             .zip(&mut state.states)
             .zip(&mut state.parameter_internal_states)
-            .map(|((scenario_index, current_state), p_internal_states)| {
-                let start_p_calc = Instant::now();
-                self.before(timestep, scenario_index, current_state, p_internal_states, None)
-                    .unwrap();
-
+            .for_each(|((scenario_index, current_state), p_internal_states)| {
+                self.before(
+                    timestep,
+                    scenario_index,
+                    current_state,
+                    p_internal_states,
+                    lock_parameter_slot(parameter_slots).as_deref_mut(),
+                )
+                .unwrap();
                 // State now contains updated parameter values BUT original network state
-                start_p_calc.elapsed()
-            })
-            .collect();
-
-        for t in p_calc_timings.into_iter() {
-            timings.component_timings.total += t;
-        }
+            });
+        timings.component_timings.total += start_p_calc.elapsed();
 
         // Now solve all the LPs simultaneously
 
@@ -900,31 +1014,27 @@ impl Network {
         timings.solve += solve_timings;
 
         // Now run the "after" method on all components
-        let p_after_timings: Vec<_> = scenario_indices
+        let start_p_after = Instant::now();
+        let parameter_slots = timings.component_timings.parameters.as_deref();
+        scenario_indices
             .par_iter()
             .zip(&mut state.states)
             .zip(&mut state.parameter_internal_states)
             .zip(&mut state.metric_set_internal_states)
-            .map(
+            .for_each(
                 |(((scenario_index, current_state), p_internal_states), ms_internal_states)| {
-                    let start_p_after = Instant::now();
                     self.after(
                         timestep,
                         scenario_index,
                         current_state,
                         p_internal_states,
                         ms_internal_states,
-                        None,
+                        lock_parameter_slot(parameter_slots).as_deref_mut(),
                     )
                     .unwrap();
-                    start_p_after.elapsed()
                 },
-            )
-            .collect();
-
-        for t in p_after_timings.into_iter() {
-            timings.component_timings.total += t;
-        }
+            );
+        timings.component_timings.total += start_p_after.elapsed();
 
         Ok(())
     }
@@ -978,7 +1088,7 @@ impl Network {
         scenario_index: &ScenarioIndex,
         state: &mut State,
         internal_states: &mut ParameterStates,
-        timings: Option<&mut ComponentTimings>,
+        p_timings: Option<&mut ParameterTimings>,
     ) -> Result<(), NetworkStepError> {
         state.set_calculation_phase(CalculationPhase::Before);
         state.set_timestep(*timestep);
@@ -1006,8 +1116,6 @@ impl Network {
                 })?;
         }
 
-        let p_timings = timings.and_then(|timings| timings.parameters.as_mut());
-
         // Now we can compute the general parameters that may depend on node state.
         self.parameters
             .before_general(timestep, scenario_index, self, state, internal_states, p_timings)
@@ -1030,13 +1138,11 @@ impl Network {
         state: &mut State,
         internal_states: &mut ParameterStates,
         metric_set_states: &mut [MetricSetState],
-        timings: Option<&mut ComponentTimings>,
+        p_timings: Option<&mut ParameterTimings>,
     ) -> Result<(), NetworkStepError> {
         state.set_calculation_phase(CalculationPhase::After);
 
         // No "after" on nodes and virtual nodes
-
-        let p_timings = timings.and_then(|timings| timings.parameters.as_mut());
 
         // Now we can compute the general parameters that may depend on node state.
         self.parameters
@@ -3051,6 +3157,43 @@ mod tests {
                     .unwrap();
                 assert_approx_eq!(f64, output_inflow, (1.0 + i as f64 + j as f64).min(12.0));
             }
+        }
+    }
+
+    #[test]
+    /// Component timings are only collected when asked for, and are collected the same way
+    /// whether the network is stepped on one thread or several.
+    fn test_component_timings() {
+        let mut model_builder = simple_model(4, None);
+        // A parameter that depends on node flows, so it is a general parameter that is timed.
+        let mut flow_sum = AggregatedParameterBuilder::both("flow-sum".into(), AggFuncF64::Sum);
+        flow_sum.metric(UnresolvedMetricF64::NodeOutFlow(("input", "input").into()));
+        model_builder.network_builder().parameters().f64(Box::new(flow_sum));
+        let model = model_builder.build().unwrap();
+
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+
+        for thread_pool in [None, Some(&pool)] {
+            let mut state = model.setup(&ClpSolverSettings::default()).unwrap();
+            let mut timings = NetworkTimings::new_without_component_timings();
+            model.step(&mut state, thread_pool, &mut timings).unwrap();
+            assert!(timings.component_timings().parameters().unwrap().is_none());
+
+            let mut state = model.setup(&ClpSolverSettings::default()).unwrap();
+            let mut timings = NetworkTimings::new_with_component_timings(model.network());
+            for _ in 0..3 {
+                model.step(&mut state, thread_pool, &mut timings).unwrap();
+            }
+
+            assert_eq!(timings.summed_over_threads(), thread_pool.is_some());
+            let parameters = timings.component_timings().parameters().unwrap().unwrap();
+            assert!(parameters.total() > Duration::ZERO);
+            let slowest = timings
+                .component_timings()
+                .slowest_components(10, &model.network().parameters)
+                .unwrap()
+                .unwrap();
+            assert!(slowest.iter().any(|(name, _)| name.to_string() == "flow-sum"));
         }
     }
 

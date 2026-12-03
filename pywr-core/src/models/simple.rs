@@ -105,6 +105,10 @@ pub struct ModelTimings {
 }
 
 impl ModelTimings {
+    /// Timings that include the time spent in each component.
+    ///
+    /// Collecting these adds overhead to every component calculation, so only use them to
+    /// profile a model.
     pub fn new_with_component_timings(model: &Model) -> Self {
         Self {
             run_duration: RunDuration::start(),
@@ -476,13 +480,28 @@ impl Model {
     /// Run a model through the given time-steps.
     ///
     /// This method will setup state and solvers, and then run the model through the time-steps.
+    /// It does not collect the time spent in each component; use [`Model::run_with_timings`]
+    /// for that.
     pub fn run<C>(&self, solver_config: &C) -> Result<ModelResult, ModelRunError>
     where
         C: SolverConfig,
     {
-        let mut state = self.setup(solver_config)?;
+        self.run_with_timings(solver_config, ModelTimings::new_without_component_timings())
+    }
 
-        let mut timings = ModelTimings::new_with_component_timings(self);
+    /// Run a model through the given time-steps, collecting `timings`.
+    ///
+    /// Use [`ModelTimings::new_with_component_timings`] to profile the time spent in each
+    /// component.
+    pub fn run_with_timings<C>(
+        &self,
+        solver_config: &C,
+        mut timings: ModelTimings,
+    ) -> Result<ModelResult, ModelRunError>
+    where
+        C: SolverConfig,
+    {
+        let mut state = self.setup(solver_config)?;
 
         self.run_with_state(&mut state, solver_config, &mut timings)?;
 
@@ -522,13 +541,29 @@ impl Model {
     /// Run a network through the given time-steps with [`MultiStateSolver`].
     ///
     /// This method will setup state and the solver, and then run the network through the time-steps.
+    /// It does not collect the time spent in each component; use
+    /// [`Model::run_multi_scenario_with_timings`] for that.
     pub fn run_multi_scenario<C>(&self, solver_config: &C) -> Result<ModelResult, ModelRunError>
+    where
+        C: MultiStateSolverConfig,
+    {
+        self.run_multi_scenario_with_timings(solver_config, ModelTimings::new_without_component_timings())
+    }
+
+    /// Run a network through the given time-steps with [`MultiStateSolver`], collecting `timings`.
+    ///
+    /// Use [`ModelTimings::new_with_component_timings`] to profile the time spent in each
+    /// component.
+    pub fn run_multi_scenario_with_timings<C>(
+        &self,
+        solver_config: &C,
+        mut timings: ModelTimings,
+    ) -> Result<ModelResult, ModelRunError>
     where
         C: MultiStateSolverConfig,
     {
         // Setup the network and create the initial state
         let mut state = self.setup_multi_scenario(solver_config)?;
-        let mut timings = ModelTimings::new_with_component_timings(self);
         self.run_multi_scenario_with_state(&mut state, solver_config, &mut timings)?;
 
         let result = self.finalise_multi_scenario(state, timings)?;

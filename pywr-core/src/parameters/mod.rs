@@ -1568,6 +1568,43 @@ impl ParameterTimings {
         }
     }
 
+    /// Add the timings in `other` to these timings.
+    ///
+    /// Both must have been created from the same [`ParameterCollection`].
+    pub fn accumulate(&mut self, other: &ParameterTimings) -> Result<(), ParameterCollectionIdMismatchError> {
+        if self.id != other.id {
+            return Err(ParameterCollectionIdMismatchError {
+                expected: self.id,
+                actual: other.id,
+                context: "ParameterTimings can only be accumulated with timings from the same ParameterCollection."
+                    .to_string(),
+            });
+        }
+
+        for (a, b) in [
+            (&mut self.general_f64, &other.general_f64),
+            (&mut self.general_u64, &other.general_u64),
+            (&mut self.general_multi, &other.general_multi),
+        ] {
+            for (a, b) in a.iter_mut().zip(b) {
+                a.before += b.before;
+                a.after += b.after;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Total time spent in all parameters.
+    pub fn total(&self) -> Duration {
+        self.general_f64
+            .iter()
+            .chain(&self.general_u64)
+            .chain(&self.general_multi)
+            .map(ParameterTiming::total)
+            .sum()
+    }
+
     /// Return the `n` slowest f64 parameter indices and their timings.
     fn slowest_f64(&self, n: usize) -> Vec<(GeneralParameterIndex<f64>, ParameterTiming)> {
         let mut timings = self

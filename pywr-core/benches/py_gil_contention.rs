@@ -144,7 +144,7 @@ fn bench_gil_contention(c: &mut Criterion) {
                 b.iter_batched(
                     || {
                         let state = model.setup(&settings).expect("Failed to setup the model.");
-                        let timings = ModelTimings::new_with_component_timings(&model);
+                        let timings = ModelTimings::new_without_component_timings();
                         (state, timings)
                     },
                     |(mut state, mut timings)| {
