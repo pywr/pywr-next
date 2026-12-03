@@ -13,6 +13,7 @@ use pywr_output_metadata::run::{
 };
 use pywr_output_metadata::run_dir::{self, CreateOptions, RunDirectory};
 use pywr_output_metadata::{ProjectRunMetadata, VcsMetadata, vcs};
+use pywr_schema::outputs::OutputFile;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -52,6 +53,11 @@ pub struct RunDirArgs {
     /// Replace an earlier run that may still be going.
     #[arg(long, conflicts_with = "output_path")]
     pub force: bool,
+    /// Let outputs write files outside the run directory, at absolute paths or through `..`;
+    /// otherwise such outputs are refused, as the run directory would not hold all of the
+    /// run's outputs.
+    #[arg(long, conflicts_with = "output_path")]
+    pub allow_external_outputs: bool,
     /// Write no `run.json` or `model.json` into the output directory.
     #[arg(long, requires = "output_path")]
     pub no_run_record: bool,
@@ -74,6 +80,8 @@ pub struct RunRequest<'a> {
     pub data_path: Option<&'a Path>,
     pub solver: String,
     pub threads: usize,
+    /// The files the model's outputs write, checked to stay inside a laid-out run directory.
+    pub output_files: Vec<OutputFile>,
 }
 
 /// A run that has started: where its outputs go and, unless it keeps no record, its run
@@ -147,6 +155,7 @@ impl Run {
                 (Some(directory), Some(output_path.to_path_buf()), may_write_model)
             }
             (None, Some(runs_dir)) => {
+                check_output_files(&request.output_files, args.allow_external_outputs)?;
                 let profile_name = args.profile.as_deref().unwrap_or(DEV_PROFILE);
                 let profile = RunProfile::built_in(profile_name).with_context(|| {
                     format!("Unknown profile `{profile_name}`; the profiles are `dev` and `release`")
@@ -265,6 +274,27 @@ impl Run {
     }
 }
 
+/// Fail if any of `files` would be written outside the run directory, or only warn if that is
+/// `allowed`.
+fn check_output_files(files: &[OutputFile], allowed: bool) -> Result<()> {
+    let escaping: Vec<_> = files
+        .iter()
+        .filter(|file| file.escapes_output_directory())
+        .map(|file| format!("  - {file}"))
+        .collect();
+    if escaping.is_empty() {
+        return Ok(());
+    }
+    let list = escaping.join("\n");
+    if allowed {
+        warn!("Outputs write outside the run directory:\n{list}");
+        return Ok(());
+    }
+    bail!(
+        "Outputs would write outside the run directory, which would then not hold all of the run's outputs:\n{list}\nGive them relative file names without `..`, or pass --allow-external-outputs."
+    )
+}
+
 fn require_clean(vcs: Option<&VcsMetadata>, dir: &Path, by: &str) -> Result<()> {
     match vcs {
         None => bail!("{by} requires a clean git working tree, but {dir:?} is not in a git repository"),
@@ -364,7 +394,65 @@ mod tests {
             data_path: Some(source),
             solver: "clp".to_string(),
             threads: 1,
+            output_files: Vec::new(),
         }
+    }
+
+    fn output_file(network: Option<&str>, filename: &str) -> OutputFile {
+        OutputFile {
+            network: network.map(str::to_string),
+            output: "flows".to_string(),
+            filename: filename.into(),
+        }
+    }
+
+    #[test]
+    fn outputs_outside_a_laid_out_run_directory_are_refused_unless_allowed() {
+        let workspace = tempdir().unwrap();
+        let runs = workspace.path().join("runs");
+        let absolute = workspace.path().join("flows.csv");
+        let files = vec![
+            output_file(None, "inside.csv"),
+            output_file(None, "../flows.csv"),
+            output_file(Some("upstream"), absolute.to_str().unwrap()),
+        ];
+        let args = RunDirArgs::default();
+        let error = Run::start(RunRequest {
+            output_files: files.clone(),
+            ..request(&args, workspace.path(), Some(runs.clone()))
+        })
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(error.contains("the output `flows` writes `../flows.csv`"), "{error}");
+        assert!(error.contains("of network `upstream`"), "{error}");
+        assert!(!error.contains("inside.csv"), "{error}");
+        assert!(error.contains("--allow-external-outputs"), "{error}");
+        // Nothing was claimed.
+        assert!(!runs.exists());
+
+        let args = RunDirArgs {
+            allow_external_outputs: true,
+            ..Default::default()
+        };
+        let run = Run::start(RunRequest {
+            output_files: files.clone(),
+            ..request(&args, workspace.path(), Some(runs.clone()))
+        })
+        .unwrap();
+        run.finish(Ok(())).unwrap();
+
+        // A directory named with `--output-path` is not checked.
+        let args = RunDirArgs::default();
+        let out = workspace.path().join("out");
+        Run::start(RunRequest {
+            output_path: Some(&out),
+            output_files: files,
+            ..request(&args, workspace.path(), None)
+        })
+        .unwrap()
+        .finish(Ok(()))
+        .unwrap();
     }
 
     #[test]

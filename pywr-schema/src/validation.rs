@@ -677,6 +677,15 @@ impl std::fmt::Display for ScenarioValidationError {
 
 impl std::error::Error for ScenarioValidationError {}
 
+/// `names` quoted and listed as `` `a`, `b` and `c` ``.
+fn quoted_list(names: &[String]) -> String {
+    let quoted: Vec<_> = names.iter().map(|name| format!("`{name}`")).collect();
+    match quoted.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => quoted.join(""),
+    }
+}
+
 /// A problem with one network, found by [`crate::NetworkSchema::validate`].
 ///
 /// A name must be unique within its list, not across lists: `nodes` and `virtual_nodes` share one
@@ -698,6 +707,20 @@ pub enum NetworkProblem {
     /// A name used by more than one entry of `metric_sets`.
     #[error("The name `{name}` is used by {count} metric sets, but each name must be unique.")]
     DuplicateMetricSetName { name: String, count: usize },
+    /// A file written by more than one entry of `outputs`, which would overwrite each other.
+    /// Files are compared as given, without their `.` components, so a relative and an absolute
+    /// path to the same file are not found.
+    #[error(
+        "The outputs {} {} the file `{}`, but each output must write its own file.",
+        quoted_list(.outputs),
+        if .outputs.len() == 2 { "both write" } else { "all write" },
+        .file.display()
+    )]
+    DuplicateOutputFile {
+        file: std::path::PathBuf,
+        /// The outputs writing it, in the order they are listed.
+        outputs: Vec<String>,
+    },
     /// An edge that could not connect the nodes it names.
     #[error("{0}")]
     InvalidEdge(EdgeValidationError),

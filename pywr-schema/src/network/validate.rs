@@ -341,6 +341,27 @@ impl NetworkSchema {
     }
 
     /// The problems [`MetricSet::validate`](crate::metric_sets::MetricSet::validate) finds.
+    /// A problem for each file that more than one output writes, in the order the files are
+    /// first written.
+    fn output_file_problems(&self) -> Vec<NetworkProblem> {
+        let mut files: Vec<(std::path::PathBuf, Vec<String>)> = Vec::new();
+        for output in self.outputs.iter().flatten() {
+            let Some(filename) = output.filename() else {
+                continue;
+            };
+            let filename = crate::outputs::normalise_filename(filename);
+            match files.iter_mut().find(|(file, _)| *file == filename) {
+                Some((_, outputs)) => outputs.push(output.name().to_string()),
+                None => files.push((filename, vec![output.name().to_string()])),
+            }
+        }
+        files
+            .into_iter()
+            .filter(|(_, outputs)| outputs.len() > 1)
+            .map(|(file, outputs)| NetworkProblem::DuplicateOutputFile { file, outputs })
+            .collect()
+    }
+
     fn metric_set_problems(&self) -> Vec<NetworkProblem> {
         self.metric_sets
             .iter()
@@ -372,6 +393,7 @@ impl NetworkSchema {
     /// - Each parameter reference can read the parameter it names; see
     ///   [`Parameter::validate_reference`] for the rules.
     /// - Each table has a lookup pywr can load, and each table reference fits its table.
+    /// - No two outputs write the same file.
     /// - Each node's and virtual node's own fields and local parameters, and each parameter's and
     ///   metric set's own fields; see [`Node::validate`](crate::nodes::Node::validate),
     ///   [`VirtualNode::validate`], [`Parameter::validate`] and
@@ -464,6 +486,7 @@ impl NetworkSchema {
             .chain(self.virtual_node_problems())
             .chain(self.parameter_problems())
             .chain(self.metric_set_problems())
+            .chain(self.output_file_problems())
             .chain(self.cost_aggregation_problems())
             .collect();
 
@@ -584,6 +607,44 @@ mod tests {
     "#;
 
     /// Every invalid edge is reported, in the order the edges are listed.
+    #[test]
+    fn test_validate_reports_outputs_writing_the_same_file() {
+        let output = |name: &str, filename: &str| serde_json::json!({"meta": {"name": name}, "type": "CSV", "format": "Long", "filename": filename, "metric_set": "nodes"});
+        let network: NetworkSchema = serde_json::from_value(serde_json::json!({
+            "nodes": [],
+            "edges": [],
+            "metric_sets": [{"meta": {"name": "nodes"}}],
+            "outputs": [
+                output("flows", "out.csv"),
+                output("volumes", "volumes.csv"),
+                output("again", "./out.csv"),
+                {"meta": {"name": "memory"}, "type": "Memory", "metric_set": "nodes"},
+                output("third", "out.csv"),
+            ]
+        }))
+        .unwrap();
+        let problems = expect_problems(&network);
+        assert_eq!(
+            problems,
+            [NetworkProblem::DuplicateOutputFile {
+                file: "out.csv".into(),
+                outputs: vec!["flows".to_string(), "again".to_string(), "third".to_string()],
+            }]
+        );
+        assert_eq!(
+            problems[0].to_string(),
+            "The outputs `flows`, `again` and `third` all write the file `out.csv`, but each output must write its own file."
+        );
+        let two = NetworkProblem::DuplicateOutputFile {
+            file: "out.csv".into(),
+            outputs: vec!["flows".to_string(), "again".to_string()],
+        };
+        assert_eq!(
+            two.to_string(),
+            "The outputs `flows` and `again` both write the file `out.csv`, but each output must write its own file."
+        );
+    }
+
     #[test]
     fn test_validate_reports_all_invalid_edges() {
         let network = parse_network(NETWORK_WITH_INVALID_EDGES);

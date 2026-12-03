@@ -569,6 +569,7 @@ fn run(
         data_path,
         solver: solver.to_string(),
         threads,
+        output_files: schema_v2.output_files(),
     })?;
     run.write_model(&schema_v2)?;
     let result = (|| {
@@ -633,6 +634,7 @@ fn run_multi(
         data_path,
         solver: solver.to_string(),
         threads: 1,
+        output_files: schema_v2.output_files(),
     })?;
     run.write_model(&schema_v2)?;
     let result = (|| {
@@ -745,7 +747,7 @@ fn run_project(
     let project_metadata = project
         .run_metadata(&composed)
         .context("Failed to hash the project's files for the run metadata")?;
-    let request = |project_metadata| RunRequest {
+    let request = |project_metadata, output_files| RunRequest {
         args: run_dir,
         output_path,
         default_runs_dir: Some(project.root().join(runs::PROJECT_RUNS_DIR)),
@@ -756,6 +758,7 @@ fn run_project(
         data_path,
         solver: solver.to_string(),
         threads,
+        output_files,
     };
     match composed {
         pywr_project::Composed::Model(composed) => {
@@ -765,7 +768,7 @@ fn run_project(
                 .into_model_schema(&options)
                 .with_context(|| format!("Failed to merge the networks of model definition `{definition}`"))?;
             check_schema(schema.validate())?;
-            let mut run = Run::start(request(project_metadata))?;
+            let mut run = Run::start(request(project_metadata, schema.output_files()))?;
             run.write_model(&schema)?;
             let result = (|| {
                 let mut builder = schema
@@ -785,7 +788,7 @@ fn run_project(
                 .into_multi_model_schema(&options)
                 .with_context(|| format!("Failed to merge the networks of multi-model definition `{definition}`"))?;
             check_schema(schema.validate())?;
-            let mut run = Run::start(request(project_metadata))?;
+            let mut run = Run::start(request(project_metadata, schema.output_files()))?;
             run.write_model(&schema)?;
             let result = (|| {
                 let mut builder = schema

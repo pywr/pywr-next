@@ -750,6 +750,11 @@ fn scenario_problems<'a>(
 }
 
 impl ModelSchema {
+    /// The files the model's outputs write, in the order they are listed.
+    pub fn output_files(&self) -> Vec<crate::outputs::OutputFile> {
+        crate::outputs::output_files(&self.network, None)
+    }
+
     pub fn visit_owned_references<F: FnMut(Owner<'_>, Reference<'_>)>(&self, visitor: &mut F) {
         self.network.visit_owned_references(visitor);
     }
@@ -1063,6 +1068,19 @@ impl FromStr for MultiNetworkModelSchema {
 }
 
 impl MultiNetworkModelSchema {
+    /// The files the outputs of the model's networks write, network by network. Only networks
+    /// given inline are included; use [`Self::inline_network_files`] first to include those
+    /// given by path.
+    pub fn output_files(&self) -> Vec<crate::outputs::OutputFile> {
+        self.networks
+            .iter()
+            .flat_map(|entry| match &entry.network {
+                NetworkSchemaRef::Inline(network) => crate::outputs::output_files(network, Some(&entry.name)),
+                NetworkSchemaRef::Path(_) => Vec::new(),
+            })
+            .collect()
+    }
+
     pub fn new(title: &str, start: &DateTime, end: &DateTime) -> Self {
         Self {
             metadata: Metadata {
