@@ -14,9 +14,19 @@ categories.workspace = true
 [features]
 # Adds the `MetricColumnExtension` Arrow extension type.
 arrow = ["dep:arrow-schema"]
+# Adds creating and finding run directories and reading a project's git state.
+run-dir = ["dep:getrandom", "dep:jiff", "dep:libc"]
 
 [dependencies]
 arrow-schema = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+jiff = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 

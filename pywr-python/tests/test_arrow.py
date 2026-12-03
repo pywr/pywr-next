@@ -18,6 +18,7 @@ from pywr import (
     ScenarioGroupMetadata,
     ScenarioMetadata,
     SourceFileMetadata,
+    VcsMetadata,
     get_run_metadata,
     get_scenario_groups,
     get_scenarios,
@@ -252,6 +253,10 @@ def test_run_metadata_is_read_when_present():
 
     value = {
         "run_name": "baseline",
+        "run_id": "20261127T103105Z-7f3a-baseline",
+        "batch": "20261127T103105Z",
+        "label": "v1.4.0-dirty",
+        "vcs": {"commit": "ab" * 20, "describe": "v1.4.0-dirty", "dirty": True},
         "project": {
             "definition": "with-option",
             "files": [{"path": "pywr-project.json", "sha256": "ab" * 32}],
@@ -261,6 +266,10 @@ def test_run_metadata_is_read_when_present():
     schema = pa.schema([], metadata={b"PYWR_RUN": json.dumps(value).encode()})
     assert get_run_metadata(schema) == RunMetadata(
         run_name="baseline",
+        run_id="20261127T103105Z-7f3a-baseline",
+        batch="20261127T103105Z",
+        label="v1.4.0-dirty",
+        vcs=VcsMetadata(commit="ab" * 20, dirty=True, describe="v1.4.0-dirty"),
         project=ProjectRunMetadata(
             definition="with-option",
             files=[SourceFileMetadata(path="pywr-project.json", sha256="ab" * 32)],
@@ -275,6 +284,10 @@ def test_run_metadata_is_read_when_present():
 
     with pytest.raises(TypeError):
         get_run_metadata(pa.schema([], metadata={b"PYWR_RUN": b"[]"}))
+    with pytest.raises(TypeError):
+        get_run_metadata(
+            pa.schema([], metadata={b"PYWR_RUN": b'{"vcs": {"commit": "ab"}}'})
+        )
 
 
 def test_metric_sources_round_trip_and_label():

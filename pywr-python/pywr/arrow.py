@@ -336,20 +336,64 @@ class ProjectRunMetadata:
 
 
 @dataclass(frozen=True, slots=True)
+class VcsMetadata:
+    """The git state of the project a run came from.
+
+    ``dirty`` is set if the working tree had any change, including files git neither tracks
+    nor ignores; ``describe`` then ends in ``-dirty``. ``branch`` is ``None`` when the head
+    was detached.
+    """
+
+    commit: str
+    dirty: bool
+    describe: str | None = None
+    branch: str | None = None
+
+    @classmethod
+    def from_dict(cls, value: dict[str, Any]) -> VcsMetadata:
+        if not isinstance(value.get("commit"), str):
+            raise TypeError("Pywr VCS metadata field 'commit' must be a string")
+        if not isinstance(value.get("dirty"), bool):
+            raise TypeError("Pywr VCS metadata field 'dirty' must be a boolean")
+        for name in ("describe", "branch"):
+            if value.get(name) is not None and not isinstance(value[name], str):
+                raise TypeError(
+                    f"Pywr VCS metadata field {name!r} must be a string or null"
+                )
+        return cls(
+            commit=value["commit"],
+            dirty=value["dirty"],
+            describe=value.get("describe"),
+            branch=value.get("branch"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class RunMetadata:
-    """Metadata describing the run that wrote an output."""
+    """Metadata describing the run that wrote an output.
+
+    ``run_id`` and ``batch`` are set for a run in a run directory, and ``label`` and ``vcs``
+    describe the version of the project it came from.
+    """
 
     run_name: str | None = None
+    run_id: str | None = None
+    batch: str | None = None
+    label: str | None = None
+    vcs: VcsMetadata | None = None
     project: ProjectRunMetadata | None = None
     extra: dict[str, Any] = dataclass_field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> RunMetadata:
-        run_name = value.get("run_name")
-        if run_name is not None and not isinstance(run_name, str):
-            raise TypeError(
-                "Pywr run metadata field 'run_name' must be a string or null"
-            )
+        for name in ("run_name", "run_id", "batch", "label"):
+            if value.get(name) is not None and not isinstance(value[name], str):
+                raise TypeError(
+                    f"Pywr run metadata field {name!r} must be a string or null"
+                )
+        vcs = value.get("vcs")
+        if vcs is not None and not isinstance(vcs, dict):
+            raise TypeError("Pywr run metadata field 'vcs' must be an object or null")
         project = value.get("project")
         if project is not None and not isinstance(project, dict):
             raise TypeError(
@@ -359,7 +403,11 @@ class RunMetadata:
         if not isinstance(extra, dict):
             raise TypeError("Pywr run metadata field 'extra' must be an object")
         return cls(
-            run_name=run_name,
+            run_name=value.get("run_name"),
+            run_id=value.get("run_id"),
+            batch=value.get("batch"),
+            label=value.get("label"),
+            vcs=VcsMetadata.from_dict(vcs) if vcs is not None else None,
             project=ProjectRunMetadata.from_dict(project)
             if project is not None
             else None,

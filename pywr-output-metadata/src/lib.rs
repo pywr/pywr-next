@@ -14,14 +14,24 @@
 //!
 //! The `arrow` feature adds `MetricColumnExtension`, an implementation of Arrow's
 //! `ExtensionType` for metric columns, at the cost of a dependency on `arrow-schema`.
+//!
+//! The [`run`] module describes run directories: the `run.json` record a run keeps beside its
+//! outputs, and the profiles and layouts that decide where runs go. The `run-dir` feature adds
+//! the code that creates and finds run directories and reads a project's git state.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[cfg(feature = "arrow")]
 mod extension;
+pub mod run;
+#[cfg(feature = "run-dir")]
+pub mod run_dir;
+#[cfg(feature = "run-dir")]
+pub mod vcs;
 
 #[cfg(feature = "arrow")]
 pub use extension::MetricColumnExtension;
+pub use run::VcsMetadata;
 
 /// Name of the Arrow extension type used for Pywr metric columns.
 pub const METRIC_EXTENSION_NAME: &str = "org.pywr.metric";
@@ -180,6 +190,18 @@ pub struct RunMetadata {
     /// The name of the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_name: Option<String>,
+    /// The run's unique id, if it ran in a run directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// The batch the run belongs to, if it ran in a run directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<String>,
+    /// The label the run was grouped under, such as the git description of its project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The version control state of the project the run came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vcs: Option<VcsMetadata>,
     /// The project definition the model was composed from, if it came from a project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectRunMetadata>,
@@ -269,6 +291,15 @@ mod tests {
 
         let metadata = RunMetadata {
             run_name: Some("baseline".to_string()),
+            run_id: Some("20261127T103105Z-7f3a-baseline".to_string()),
+            batch: Some("20261127T103105Z".to_string()),
+            label: Some("v1.4.0".to_string()),
+            vcs: Some(VcsMetadata {
+                commit: "ab".repeat(20),
+                describe: Some("v1.4.0".to_string()),
+                dirty: false,
+                branch: Some("main".to_string()),
+            }),
             project: Some(ProjectRunMetadata {
                 definition: "baseline-historical".to_string(),
                 files: vec![SourceFileMetadata {

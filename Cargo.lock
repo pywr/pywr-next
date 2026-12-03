@@ -2048,8 +2048,12 @@ name = "pywr-output-metadata"
 version = "2.0.0-rc3"
 dependencies = [
  "arrow-schema",
+ "getrandom 0.4.3",
+ "jiff 0.2.46",
+ "libc",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
