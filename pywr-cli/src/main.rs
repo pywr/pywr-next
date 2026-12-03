@@ -1,7 +1,6 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use log::info;
-use pywr_core::models::RunMetadata;
 #[cfg(feature = "cbc")]
 use pywr_core::solvers::{CbcSolverSettings, CbcSolverSettingsBuilder};
 #[cfg(feature = "ipm-ocl")]
@@ -21,6 +20,10 @@ use rand_chacha::ChaCha8Rng;
 use schemars::schema_for;
 use std::fmt::{Display, Formatter};
 use std::path::{Path, PathBuf};
+
+mod runs;
+
+use runs::{Run, RunDirArgs, RunRequest};
 
 #[derive(Copy, Clone, ValueEnum)]
 enum Solver {
@@ -104,6 +107,8 @@ enum Commands {
         solver: Solver,
         #[arg(short, long)]
         data_path: Option<PathBuf>,
+        /// Write the outputs, `run.json` and `model.json` into this directory as given, rather
+        /// than into a run directory laid out by a profile.
         #[arg(short, long)]
         output_path: Option<PathBuf>,
         /// The number of threads to use in parallel simulation.
@@ -115,6 +120,8 @@ enum Commands {
         /// Name of the run, recorded in the metadata of the run's outputs.
         #[arg(long)]
         run_name: Option<String>,
+        #[command(flatten)]
+        run_dir: RunDirArgs,
     },
     RunMulti {
         /// Path to Pywr model JSON.
@@ -124,6 +131,8 @@ enum Commands {
         solver: Solver,
         #[arg(short, long)]
         data_path: Option<PathBuf>,
+        /// Write the outputs, `run.json` and `model.json` into this directory as given, rather
+        /// than into a run directory laid out by a profile.
         #[arg(short, long)]
         output_path: Option<PathBuf>,
         /// The number of threads to use in parallel simulation.
@@ -132,6 +141,8 @@ enum Commands {
         /// Name of the run, recorded in the metadata of the run's outputs.
         #[arg(long)]
         run_name: Option<String>,
+        #[command(flatten)]
+        run_dir: RunDirArgs,
     },
     RunRandom {
         num_systems: usize,
@@ -167,6 +178,8 @@ enum Commands {
         solver: Solver,
         #[arg(long)]
         data_path: Option<PathBuf>,
+        /// Write the outputs, `run.json` and `model.json` into this directory as given, rather
+        /// than into a run directory laid out by a profile.
         #[arg(short, long)]
         output_path: Option<PathBuf>,
         /// The number of threads to use in parallel simulation.
@@ -178,6 +191,8 @@ enum Commands {
         /// Name of the run, recorded in the metadata of the run's outputs.
         #[arg(long)]
         run_name: Option<String>,
+        #[command(flatten)]
+        run_dir: RunDirArgs,
     },
     // InitProject {
     //     /// Location to initialise the project directory.
@@ -236,6 +251,7 @@ fn main() -> Result<()> {
             threads,
             ignore_feature_requirements,
             run_name,
+            run_dir,
         } => run(
             model,
             solver,
@@ -244,6 +260,7 @@ fn main() -> Result<()> {
             *threads,
             *ignore_feature_requirements,
             run_name.clone(),
+            run_dir,
         )?,
         Commands::RunMulti {
             model,
@@ -252,12 +269,14 @@ fn main() -> Result<()> {
             output_path,
             threads: _,
             run_name,
+            run_dir,
         } => run_multi(
             model,
             solver,
             data_path.as_deref(),
             output_path.as_deref(),
             run_name.clone(),
+            run_dir,
         )?,
         Commands::RunRandom {
             num_systems,
@@ -278,6 +297,7 @@ fn main() -> Result<()> {
             threads,
             ignore_feature_requirements,
             run_name,
+            run_dir,
         } => run_project(
             project,
             definition,
@@ -287,6 +307,7 @@ fn main() -> Result<()> {
             *threads,
             *ignore_feature_requirements,
             run_name.clone(),
+            run_dir,
         )?,
         // Commands::InitProject {
         //     location,
@@ -518,6 +539,7 @@ fn with_network_report(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     path: &Path,
     solver: &Solver,
@@ -526,27 +548,57 @@ fn run(
     threads: usize,
     ignore_feature_requirements: bool,
     run_name: Option<String>,
+    run_dir: &RunDirArgs,
 ) -> Result<()> {
-    create_output_dir(output_path)?;
+    runs::check_not_rerunning_into(path, output_path)?;
     let schema_v2 = ModelSchema::from_path(path).with_context(|| format!("Failed to load model: {path:?}"))?;
-    let data_path = data_path.or_else(|| path.parent());
+    let earlier = runs::earlier_run(path);
+    let data_path = data_path
+        .or_else(|| earlier.as_ref()?.data_path.as_deref())
+        .or_else(|| path.parent());
 
     check_schema(schema_v2.validate())?;
-    let mut builder = schema_v2
-        .create_model_builder(&FileSystem, data_path, output_path)
-        .context("Failed to create the model from its schema")
-        .map_err(with_network_report)?;
-    if run_name.is_some() {
-        builder.run_metadata(RunMetadata {
-            run_name,
-            ..Default::default()
-        });
-    }
-    let model = builder.build().context("Failed to build the model")?;
-
-    run_with_solver!(model, solver, threads, ignore_feature_requirements).context("Failed to run the model")?;
+    let mut run = Run::start(RunRequest {
+        args: run_dir,
+        output_path,
+        default_runs_dir: std::env::var_os(runs::RUNS_DIR_ENV).map(PathBuf::from),
+        source_dir: parent_dir(path),
+        definition: &model_definition(path, earlier.as_ref()),
+        run_name,
+        project: None,
+        data_path,
+        solver: solver.to_string(),
+        threads,
+    })?;
+    run.write_model(&schema_v2)?;
+    let result = (|| {
+        let mut builder = schema_v2
+            .create_model_builder(&FileSystem, data_path, run.output_path())
+            .context("Failed to create the model from its schema")
+            .map_err(with_network_report)?;
+        builder.run_metadata(run.metadata());
+        let model = builder.build().context("Failed to build the model")?;
+        run_with_solver!(model, solver, threads, ignore_feature_requirements).context("Failed to run the model")
+    })();
+    run.finish(result)?;
 
     Ok(())
+}
+
+/// The directory containing the file `path`.
+fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+/// The name a model file's runs are laid out under: the definition of the run it came from,
+/// if it is a run's model, and otherwise the file's stem.
+fn model_definition(path: &Path, earlier: Option<&runs::EarlierRun>) -> String {
+    earlier
+        .and_then(|earlier| earlier.definition.clone())
+        .or_else(|| path.file_stem().map(|stem| stem.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "model".to_string())
 }
 
 fn run_multi(
@@ -555,51 +607,61 @@ fn run_multi(
     data_path: Option<&Path>,
     output_path: Option<&Path>,
     run_name: Option<String>,
+    run_dir: &RunDirArgs,
 ) -> Result<()> {
-    create_output_dir(output_path)?;
-    let schema_v2 =
+    runs::check_not_rerunning_into(path, output_path)?;
+    let mut schema_v2 =
         MultiNetworkModelSchema::from_path(path).with_context(|| format!("Failed to load model: {path:?}"))?;
-    let data_path = data_path.or_else(|| path.parent());
+    let earlier = runs::earlier_run(path);
+    let data_path = data_path
+        .or_else(|| earlier.as_ref()?.data_path.as_deref())
+        .or_else(|| path.parent());
 
     check_schema(schema_v2.validate())?;
-    let mut builder = schema_v2
-        .create_model_builder(&FileSystem, data_path, output_path)
-        .context("Failed to create the model from its schema")
-        .map_err(with_network_report)?;
-    if run_name.is_some() {
-        builder.run_metadata(RunMetadata {
-            run_name,
-            ..Default::default()
-        });
-    }
-    let model = builder.build().context("Failed to build the model")?;
+    // Read the networks given by path, so the model written into the run directory is whole.
+    schema_v2
+        .inline_network_files(&FileSystem, data_path)
+        .context("Failed to read the model's networks")?;
+    let mut run = Run::start(RunRequest {
+        args: run_dir,
+        output_path,
+        default_runs_dir: std::env::var_os(runs::RUNS_DIR_ENV).map(PathBuf::from),
+        source_dir: parent_dir(path),
+        definition: &model_definition(path, earlier.as_ref()),
+        run_name,
+        project: None,
+        data_path,
+        solver: solver.to_string(),
+        threads: 1,
+    })?;
+    run.write_model(&schema_v2)?;
+    let result = (|| {
+        let mut builder = schema_v2
+            .create_model_builder(&FileSystem, data_path, run.output_path())
+            .context("Failed to create the model from its schema")
+            .map_err(with_network_report)?;
+        builder.run_metadata(run.metadata());
+        let model = builder.build().context("Failed to build the model")?;
 
-    match *solver {
-        Solver::Clp => model.run(&ClpSolverSettings::default()),
-        #[cfg(feature = "highs")]
-        Solver::Highs => model.run(&HighsSolverSettings::default()),
-        #[cfg(feature = "cbc")]
-        Solver::Cbc => model.run(&CbcSolverSettings::default()),
-        #[cfg(feature = "ipm-ocl")]
-        Solver::CLIPMF32 => model.run_multi_scenario(&ClIpmF32Settings::default()),
-        #[cfg(feature = "ipm-ocl")]
-        Solver::CLIPMF64 => model.run_multi_scenario(&ClIpmF64Settings::default()),
-        #[cfg(feature = "ipm-simd")]
-        Solver::IpmSimd => model.run_multi_scenario(&SimdIpmSolverSettings::default()),
-        #[cfg(feature = "microlp")]
-        Solver::Microlp => model.run(&MicroLpSolverSettings::default()),
-    }
-    .context("Failed to run the model")?;
+        match *solver {
+            Solver::Clp => model.run(&ClpSolverSettings::default()),
+            #[cfg(feature = "highs")]
+            Solver::Highs => model.run(&HighsSolverSettings::default()),
+            #[cfg(feature = "cbc")]
+            Solver::Cbc => model.run(&CbcSolverSettings::default()),
+            #[cfg(feature = "ipm-ocl")]
+            Solver::CLIPMF32 => model.run_multi_scenario(&ClIpmF32Settings::default()),
+            #[cfg(feature = "ipm-ocl")]
+            Solver::CLIPMF64 => model.run_multi_scenario(&ClIpmF64Settings::default()),
+            #[cfg(feature = "ipm-simd")]
+            Solver::IpmSimd => model.run_multi_scenario(&SimdIpmSolverSettings::default()),
+            #[cfg(feature = "microlp")]
+            Solver::Microlp => model.run(&MicroLpSolverSettings::default()),
+        }
+        .context("Failed to run the model")
+    })();
+    run.finish(result)?;
 
-    Ok(())
-}
-
-/// Create the output directory, if one is given, so outputs can be written into it.
-fn create_output_dir(output_path: Option<&Path>) -> Result<()> {
-    if let Some(output_path) = output_path {
-        std::fs::create_dir_all(output_path)
-            .with_context(|| format!("Failed to create output directory {output_path:?}"))?;
-    }
     Ok(())
 }
 
@@ -669,8 +731,8 @@ fn run_project(
     threads: usize,
     ignore_feature_requirements: bool,
     run_name: Option<String>,
+    run_dir: &RunDirArgs,
 ) -> Result<()> {
-    create_output_dir(output_path)?;
     let project = pywr_project::Project::open(path).with_context(|| format!("Failed to open project: {path:?}"))?;
     let data_path = data_path.or_else(|| path.parent());
     let options = pywr_schema::NetworkMergeOptions::default();
@@ -680,14 +742,20 @@ fn run_project(
         .with_context(|| format!("Failed to compose definition `{definition}`"))?;
     // Hash the composed files just before loading them. Loading reads them again, so a file
     // changed in between would not match its recorded hash.
-    let run_metadata = RunMetadata {
-        run_name,
-        project: Some(
-            project
-                .run_metadata(&composed)
-                .context("Failed to hash the project's files for the run metadata")?,
-        ),
-        ..Default::default()
+    let project_metadata = project
+        .run_metadata(&composed)
+        .context("Failed to hash the project's files for the run metadata")?;
+    let request = |project_metadata| RunRequest {
+        args: run_dir,
+        output_path,
+        default_runs_dir: Some(project.root().join(runs::PROJECT_RUNS_DIR)),
+        source_dir: project.root(),
+        definition,
+        run_name: run_name.clone(),
+        project: Some(project_metadata),
+        data_path,
+        solver: solver.to_string(),
+        threads,
     };
     match composed {
         pywr_project::Composed::Model(composed) => {
@@ -697,13 +765,18 @@ fn run_project(
                 .into_model_schema(&options)
                 .with_context(|| format!("Failed to merge the networks of model definition `{definition}`"))?;
             check_schema(schema.validate())?;
-            let mut builder = schema
-                .create_model_builder(&FileSystem, data_path, output_path)
-                .context("Failed to create the model from its schema")
-                .map_err(with_network_report)?;
-            builder.run_metadata(run_metadata);
-            let model = builder.build().context("Failed to build the model")?;
-            run_with_solver!(model, solver, threads, ignore_feature_requirements).context("Failed to run the model")?;
+            let mut run = Run::start(request(project_metadata))?;
+            run.write_model(&schema)?;
+            let result = (|| {
+                let mut builder = schema
+                    .create_model_builder(&FileSystem, data_path, run.output_path())
+                    .context("Failed to create the model from its schema")
+                    .map_err(with_network_report)?;
+                builder.run_metadata(run.metadata());
+                let model = builder.build().context("Failed to build the model")?;
+                run_with_solver!(model, solver, threads, ignore_feature_requirements).context("Failed to run the model")
+            })();
+            run.finish(result)?;
         }
         pywr_project::Composed::MultiModel(composed) => {
             let schema = composed
@@ -712,13 +785,18 @@ fn run_project(
                 .into_multi_model_schema(&options)
                 .with_context(|| format!("Failed to merge the networks of multi-model definition `{definition}`"))?;
             check_schema(schema.validate())?;
-            let mut builder = schema
-                .create_model_builder(&FileSystem, data_path, output_path)
-                .context("Failed to create the model from its schema")
-                .map_err(with_network_report)?;
-            builder.run_metadata(run_metadata);
-            let model = builder.build().context("Failed to build the model")?;
-            run_with_solver!(model, solver, threads, ignore_feature_requirements).context("Failed to run the model")?;
+            let mut run = Run::start(request(project_metadata))?;
+            run.write_model(&schema)?;
+            let result = (|| {
+                let mut builder = schema
+                    .create_model_builder(&FileSystem, data_path, run.output_path())
+                    .context("Failed to create the model from its schema")
+                    .map_err(with_network_report)?;
+                builder.run_metadata(run.metadata());
+                let model = builder.build().context("Failed to build the model")?;
+                run_with_solver!(model, solver, threads, ignore_feature_requirements).context("Failed to run the model")
+            })();
+            run.finish(result)?;
         }
     }
 

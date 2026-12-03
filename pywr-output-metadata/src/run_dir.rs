@@ -6,7 +6,7 @@
 //! directory is claimed, with the status [`RunStatus::Running`], and rewritten when the run
 //! finishes; each write replaces the file whole, so a reader never sees half a record.
 use crate::run::{OnExists, RUN_RECORD_FILENAME, RunHost, RunRecord, RunStatus};
-use jiff::{Timestamp, Unit};
+use jiff::{RoundMode, Timestamp, TimestampRound, Unit};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -19,11 +19,12 @@ pub const GITIGNORE_CONTENTS: &str = "# Written by Pywr: run directories hold ou
 /// The most directories [`OnExists::New`] tries before giving up.
 const MAX_NEW_SUFFIX: u32 = 9999;
 
-/// The current time, to the second.
+/// The current time, truncated to the second, so that a run is never recorded as starting
+/// later than it did.
 pub fn now() -> Timestamp {
-    Timestamp::now()
-        .round(Unit::Second)
-        .unwrap_or_else(|_| Timestamp::now())
+    let now = Timestamp::now();
+    now.round(TimestampRound::new().smallest(Unit::Second).mode(RoundMode::Trunc))
+        .unwrap_or(now)
 }
 
 /// A batch id for a batch started at `at`: its UTC time as `YYYYMMDDTHHMMSSZ`, which sorts
@@ -133,6 +134,37 @@ pub fn is_stale(record: &RunRecord) -> bool {
         return false;
     };
     hostname().as_ref() == Some(host) && pid != std::process::id() && !process_exists(pid)
+}
+
+/// `target` relative to the directory `base`, with `/` separators and through `..` where
+/// needed, as [`RunRecord`] stores paths. Both are made canonical first; if either cannot be,
+/// or there is no relative path, as between drives, `target` is given whole.
+pub fn relative_path(base: &Path, target: &Path) -> String {
+    let (Ok(base), Ok(target)) = (base.canonicalize(), target.canonicalize()) else {
+        return target.to_string_lossy().into_owned();
+    };
+    let base: Vec<_> = base.components().collect();
+    let target_components: Vec<_> = target.components().collect();
+    let common = base
+        .iter()
+        .zip(&target_components)
+        .take_while(|(left, right)| left == right)
+        .count();
+    if common == 0 {
+        return target.to_string_lossy().into_owned();
+    }
+    let parts: Vec<_> = std::iter::repeat_n("..".into(), base.len() - common)
+        .chain(
+            target_components[common..]
+                .iter()
+                .map(|component| component.as_os_str().to_string_lossy()),
+        )
+        .collect();
+    if parts.is_empty() {
+        ".".to_string()
+    } else {
+        parts.join("/")
+    }
 }
 
 /// Read the [`RunRecord`] of the run directory `dir`.
@@ -470,6 +502,20 @@ mod tests {
 
     fn finish(directory: &mut RunDirectory) {
         directory.finish(now(), RunStatus::Completed, None).unwrap();
+    }
+
+    #[test]
+    fn relative_paths_use_dot_dot_and_slashes() {
+        let root = tempdir().unwrap();
+        let run = root.path().join("runs/dev/baseline/latest");
+        let data = root.path().join("data");
+        fs::create_dir_all(&run).unwrap();
+        fs::create_dir_all(data.join("inflows")).unwrap();
+        assert_eq!(relative_path(&run, root.path()), "../../../..");
+        assert_eq!(relative_path(&run, &data.join("inflows")), "../../../../data/inflows");
+        assert_eq!(relative_path(&run, &run), ".");
+        let missing = root.path().join("missing");
+        assert_eq!(relative_path(&run, &missing), missing.to_string_lossy());
     }
 
     #[test]

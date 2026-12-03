@@ -8,7 +8,8 @@ use strum_macros::EnumDiscriminants;
 #[derive(EnumDiscriminants)]
 #[strum_discriminants(name(RunnerStateKind))]
 pub enum RunnerState<R> {
-    Initialising(InitialiseRequest),
+    /// Boxed, as a request is much larger than the other states.
+    Initialising(Box<InitialiseRequest>),
     Ready {
         runtime: R,
         arrow_stream_commits: Option<Receiver<ArrowStreamCommit>>,

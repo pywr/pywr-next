@@ -27,6 +27,7 @@ env_logger = { workspace = true }
 jiff = { workspace = true }
 log = { workspace = true }
 pywr-core = { path = "../pywr-core" }
+pywr-output-metadata = { path = "../pywr-output-metadata", features = ["run-dir"] }
 pywr-runner-service = { path = "../pywr-runner-service" }
 pywr-schema = { path = "../pywr-schema" }
 pywr-project = { path = "../pywr-project" }
@@ -34,4 +35,8 @@ pywr-v1-schema = { workspace = true }
 rand = { workspace = true }
 rand_chacha = { workspace = true }
 schemars = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

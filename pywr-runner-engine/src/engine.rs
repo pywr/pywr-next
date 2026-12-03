@@ -48,7 +48,7 @@ where
         let (log_sender, log_receiver) = mpsc::channel();
         Self {
             backend,
-            state: RunnerState::Initialising(request),
+            state: RunnerState::Initialising(Box::new(request)),
             output,
             log_level,
             log_receiver,
@@ -211,7 +211,7 @@ where
             RunnerState::Initialising(init_request) => {
                 let result = Self::catch_backend_panic(|| {
                     capture_logs(self.log_level, self.log_sender.clone(), || {
-                        self.backend.initialise(init_request)
+                        self.backend.initialise(*init_request)
                     })
                 });
 

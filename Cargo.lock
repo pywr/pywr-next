@@ -1994,6 +1994,7 @@ dependencies = [
  "jiff 0.2.46",
  "log",
  "pywr-core",
+ "pywr-output-metadata",
  "pywr-project",
  "pywr-runner-service",
  "pywr-schema",
@@ -2001,7 +2002,9 @@ dependencies = [
  "rand",
  "rand_chacha",
  "schemars",
+ "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
