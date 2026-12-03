@@ -274,26 +274,51 @@ struct PyModel {
 }
 
 impl PyModel {
+    /// The timings to collect, including the time spent in each component if `component_timings` is true.
+    #[cfg_attr(
+        not(any(feature = "clp", feature = "highs", feature = "ipm-simd", feature = "ipm-ocl")),
+        allow(dead_code)
+    )]
+    fn timings(&self, component_timings: bool) -> ModelTimings {
+        if component_timings {
+            ModelTimings::new_with_component_timings(&self.inner)
+        } else {
+            ModelTimings::new_without_component_timings()
+        }
+    }
+
     /// Run a model using the specified solver unlocking the GIL
     #[cfg(any(feature = "clp", feature = "highs"))]
-    fn run_allowing_threads_py<C>(&self, py: Python<'_>, solver_config: &C) -> PyResult<PyModelResult>
+    fn run_allowing_threads_py<C>(
+        &self,
+        py: Python<'_>,
+        solver_config: &C,
+        component_timings: bool,
+    ) -> PyResult<PyModelResult>
     where
         C: SolverConfig + Sync,
     {
+        let timings = self.timings(component_timings);
         let inner = py
-            .detach(|| self.inner.run(solver_config))
+            .detach(|| self.inner.run_with_timings(solver_config, timings))
             .map_err(PyModelRunError::from)?;
         Ok(PyModelResult { inner })
     }
 
     /// Run a model using the specified multi solver unlocking the GIL
     #[cfg(any(feature = "ipm-simd", feature = "ipm-ocl"))]
-    fn run_multi_allowing_threads_py<C>(&self, py: Python<'_>, solver_config: &C) -> PyResult<PyModelResult>
+    fn run_multi_allowing_threads_py<C>(
+        &self,
+        py: Python<'_>,
+        solver_config: &C,
+        component_timings: bool,
+    ) -> PyResult<PyModelResult>
     where
         C: MultiStateSolverConfig + Sync,
     {
+        let timings = self.timings(component_timings);
         let inner = py
-            .detach(|| self.inner.run_multi_scenario(solver_config))
+            .detach(|| self.inner.run_multi_scenario_with_timings(solver_config, timings))
             .map_err(PyModelRunError::from)?;
         Ok(PyModelResult { inner })
     }
@@ -302,7 +327,10 @@ impl PyModel {
 #[pymethods]
 impl PyModel {
     /// Run a model using the specified multi solver unlocking the GIL
-    #[pyo3(signature = (solver_name, solver_kwargs=None))]
+    ///
+    /// Set `component_timings` to collect and report the time spent in each component. This
+    /// slows the run down.
+    #[pyo3(signature = (solver_name, solver_kwargs=None, *, component_timings=false))]
     fn run(
         &self,
         #[cfg_attr(
@@ -320,33 +348,38 @@ impl PyModel {
             allow(unused_variables)
         )]
         solver_kwargs: Option<&Bound<'_, PyDict>>,
+        #[cfg_attr(
+            not(any(feature = "clp", feature = "highs", feature = "ipm-simd", feature = "ipm-ocl")),
+            allow(unused_variables)
+        )]
+        component_timings: bool,
     ) -> PyResult<PyModelResult> {
         match solver_name {
             #[cfg(feature = "clp")]
             "clp" => {
                 let solver_config = solver_settings::build_clp_settings_py(solver_kwargs)?;
-                self.run_allowing_threads_py(py, &solver_config)
+                self.run_allowing_threads_py(py, &solver_config, component_timings)
             }
             #[cfg(feature = "cbc")]
             "cbc" => {
                 let solver_config = solver_settings::build_cbc_settings_py(solver_kwargs)?;
-                self.run_allowing_threads_py(py, &solver_config)
+                self.run_allowing_threads_py(py, &solver_config, component_timings)
             }
             #[cfg(feature = "highs")]
             "highs" => {
                 let solver_config = solver_settings::build_highs_settings_py(solver_kwargs)?;
-                self.run_allowing_threads_py(py, &solver_config)
+                self.run_allowing_threads_py(py, &solver_config, component_timings)
             }
             #[cfg(feature = "ipm-simd")]
             "ipm-simd" => {
                 let solver_config = solver_settings::build_ipm_simd_settings_py(solver_kwargs)?;
-                self.run_multi_allowing_threads_py(py, &solver_config)
+                self.run_multi_allowing_threads_py(py, &solver_config, component_timings)
             }
             #[cfg(feature = "ipm-ocl")]
-            "clipm-f32" => self.run_multi_allowing_threads_py(py, &ClIpmF32Settings::default()),
+            "clipm-f32" => self.run_multi_allowing_threads_py(py, &ClIpmF32Settings::default(), component_timings),
 
             #[cfg(feature = "ipm-ocl")]
-            "clipm-f64" => self.run_multi_allowing_threads_py(py, &ClIpmF64Settings::default()),
+            "clipm-f64" => self.run_multi_allowing_threads_py(py, &ClIpmF64Settings::default(), component_timings),
             _ => Err(PyRuntimeError::new_err(format!("Unknown solver: {solver_name}",))),
         }
     }
@@ -358,26 +391,51 @@ struct PyMultiNetworkModel {
 }
 
 impl PyMultiNetworkModel {
+    /// The timings to collect, including the time spent in each component if `component_timings` is true.
+    #[cfg_attr(
+        not(any(feature = "clp", feature = "highs", feature = "ipm-simd", feature = "ipm-ocl")),
+        allow(dead_code)
+    )]
+    fn timings(&self, component_timings: bool) -> MultiNetworkModelTimings {
+        if component_timings {
+            MultiNetworkModelTimings::new_with_component_timings(&self.inner)
+        } else {
+            MultiNetworkModelTimings::new_without_component_timings(&self.inner)
+        }
+    }
+
     /// Run a model using the specified solver unlocking the GIL
     #[cfg(any(feature = "clp", feature = "highs"))]
-    fn run_allowing_threads_py<C>(&self, py: Python<'_>, solver_config: &C) -> PyResult<PyMultiNetworkModelResult>
+    fn run_allowing_threads_py<C>(
+        &self,
+        py: Python<'_>,
+        solver_config: &C,
+        component_timings: bool,
+    ) -> PyResult<PyMultiNetworkModelResult>
     where
         C: SolverConfig + Sync,
     {
+        let timings = self.timings(component_timings);
         let inner = py
-            .detach(|| self.inner.run(solver_config))
+            .detach(|| self.inner.run_with_timings(solver_config, timings))
             .map_err(PyMultiNetworkModelRunError::from)?;
         Ok(PyMultiNetworkModelResult { inner })
     }
 
     /// Run a model using the specified multi solver unlocking the GIL
     #[cfg(any(feature = "ipm-simd", feature = "ipm-ocl"))]
-    fn run_multi_allowing_threads_py<C>(&self, py: Python<'_>, solver_config: &C) -> PyResult<PyMultiNetworkModelResult>
+    fn run_multi_allowing_threads_py<C>(
+        &self,
+        py: Python<'_>,
+        solver_config: &C,
+        component_timings: bool,
+    ) -> PyResult<PyMultiNetworkModelResult>
     where
         C: MultiStateSolverConfig + Sync,
     {
+        let timings = self.timings(component_timings);
         let inner = py
-            .detach(|| self.inner.run_multi_scenario(solver_config))
+            .detach(|| self.inner.run_multi_scenario_with_timings(solver_config, timings))
             .map_err(PyMultiNetworkModelRunError::from)?;
         Ok(PyMultiNetworkModelResult { inner })
     }
@@ -386,7 +444,10 @@ impl PyMultiNetworkModel {
 #[pymethods]
 impl PyMultiNetworkModel {
     /// Run a model using the specified multi solver unlocking the GIL
-    #[pyo3(signature = (solver_name, solver_kwargs=None))]
+    ///
+    /// Set `component_timings` to collect and report the time spent in each component. This
+    /// slows the run down.
+    #[pyo3(signature = (solver_name, solver_kwargs=None, *, component_timings=false))]
     fn run(
         &self,
         #[cfg_attr(
@@ -404,33 +465,38 @@ impl PyMultiNetworkModel {
             allow(unused_variables)
         )]
         solver_kwargs: Option<&Bound<'_, PyDict>>,
+        #[cfg_attr(
+            not(any(feature = "clp", feature = "highs", feature = "ipm-simd", feature = "ipm-ocl")),
+            allow(unused_variables)
+        )]
+        component_timings: bool,
     ) -> PyResult<PyMultiNetworkModelResult> {
         match solver_name {
             #[cfg(feature = "clp")]
             "clp" => {
                 let solver_config = solver_settings::build_clp_settings_py(solver_kwargs)?;
-                self.run_allowing_threads_py(py, &solver_config)
+                self.run_allowing_threads_py(py, &solver_config, component_timings)
             }
             #[cfg(feature = "cbc")]
             "cbc" => {
                 let solver_config = solver_settings::build_cbc_settings_py(solver_kwargs)?;
-                self.run_allowing_threads_py(py, &solver_config)
+                self.run_allowing_threads_py(py, &solver_config, component_timings)
             }
             #[cfg(feature = "highs")]
             "highs" => {
                 let solver_config = solver_settings::build_highs_settings_py(solver_kwargs)?;
-                self.run_allowing_threads_py(py, &solver_config)
+                self.run_allowing_threads_py(py, &solver_config, component_timings)
             }
             #[cfg(feature = "ipm-simd")]
             "ipm-simd" => {
                 let solver_config = solver_settings::build_ipm_simd_settings_py(solver_kwargs)?;
-                self.run_multi_allowing_threads_py(py, &solver_config)
+                self.run_multi_allowing_threads_py(py, &solver_config, component_timings)
             }
             #[cfg(feature = "ipm-ocl")]
-            "clipm-f32" => self.run_multi_allowing_threads_py(py, &ClIpmF32Settings::default()),
+            "clipm-f32" => self.run_multi_allowing_threads_py(py, &ClIpmF32Settings::default(), component_timings),
 
             #[cfg(feature = "ipm-ocl")]
-            "clipm-f64" => self.run_multi_allowing_threads_py(py, &ClIpmF64Settings::default()),
+            "clipm-f64" => self.run_multi_allowing_threads_py(py, &ClIpmF64Settings::default(), component_timings),
             _ => Err(PyRuntimeError::new_err(format!("Unknown solver: {solver_name}",))),
         }
     }

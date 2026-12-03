@@ -75,6 +75,25 @@ def test_simple_time_series(model_dir: Path, tmp_path: Path):
     assert_frame_equal(mean_flows, expected_mean_flows)
 
 
+def test_component_timings(model_dir: Path, tmp_path: Path):
+    """Test running a model while collecting the time spent in each component."""
+
+    filename = model_dir / "simple-time-series" / "model.json"
+
+    schema = ModelSchema.from_path(filename)
+    model = schema.build(
+        data_path=model_dir / "simple-time-series", output_path=tmp_path
+    )
+    result = model.run("clp", component_timings=True)
+
+    assert isinstance(result.timings, ModelTimings)
+    assert result.timings.total_duration > 0.0
+
+    # The option is keyword only.
+    with pytest.raises(TypeError):
+        model.run("clp", None, True)
+
+
 # TODO these tests could be auto-discovered.
 @pytest.mark.parametrize(
     "model_name",
