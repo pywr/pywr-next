@@ -4,6 +4,7 @@
 //! directory named with `--output-path`. Either way the directory gets a `run.json` record
 //! and the model that ran as `model.json`, unless `--no-run-record` is given with
 //! `--output-path`.
+use crate::run_log::{RUN_LOG, RUN_LOG_FILENAME};
 use anyhow::{Context, Result, bail};
 use log::{info, warn};
 use pywr_core::models::RunMetadata;
@@ -220,8 +221,16 @@ impl Run {
                 };
                 directory.record_mut().data_path = Some(run_dir::relative_path(directory.path(), data_path));
             }
+            let log = directory.path().join(RUN_LOG_FILENAME);
+            match RUN_LOG.attach(&log) {
+                Ok(()) => directory.record_mut().log = Some(RUN_LOG_FILENAME.to_string()),
+                Err(error) => warn!("Failed to create the run log {log:?}: {error}"),
+            }
             directory.write_record()?;
             info!("Run directory: {}", directory.path().display());
+        } else {
+            // A run without a directory has no log file to keep records for.
+            RUN_LOG.detach();
         }
         Ok(run)
     }
@@ -264,10 +273,15 @@ impl Run {
         // Allow for file systems that keep modification times only to the second or two.
         let since = self.started.checked_sub(Duration::from_secs(2)).unwrap_or(self.started);
         directory.record_mut().outputs = written_files(directory.path(), since);
+        info!("Run {status}: {}", directory.path().display());
+        if let Err(error) = &result {
+            // The error is printed to stderr when the command exits; put it in the log too.
+            RUN_LOG.note(&format!("Error: {error:?}"));
+        }
+        RUN_LOG.detach();
         let recorded = directory
             .finish(run_dir::now(), status, error)
             .with_context(|| format!("Failed to record the end of the run in {:?}", directory.path()));
-        info!("Run {status}: {}", directory.path().display());
         let value = result?;
         recorded?;
         Ok(value)
@@ -309,7 +323,7 @@ fn require_clean(vcs: Option<&VcsMetadata>, dir: &Path, by: &str) -> Result<()> 
 /// The files below `dir` changed since `since`, other than the run's own record, model and
 /// log, relative to `dir` with `/` separators and sorted.
 fn written_files(dir: &Path, since: SystemTime) -> Vec<String> {
-    const OWN_FILES: [&str; 4] = [RUN_RECORD_FILENAME, "run.json.tmp", MODEL_FILENAME, "run.log"];
+    const OWN_FILES: [&str; 4] = [RUN_RECORD_FILENAME, "run.json.tmp", MODEL_FILENAME, RUN_LOG_FILENAME];
     let mut files = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
     while let Some(current) = pending.pop() {
@@ -476,6 +490,9 @@ mod tests {
         assert_eq!(record.status, RunStatus::Completed);
         assert_eq!(record.profile.as_deref(), Some("dev"));
         assert_eq!(record.model.as_deref(), Some(MODEL_FILENAME));
+        // The run's log is its own file, not one of its outputs.
+        assert_eq!(record.log.as_deref(), Some(RUN_LOG_FILENAME));
+        assert!(dir.join(RUN_LOG_FILENAME).is_file());
         assert_eq!(record.outputs, ["flows.csv", "upstream/outputs.csv"]);
         assert_eq!(record.data_path.as_deref(), Some("../../../.."));
         assert!(

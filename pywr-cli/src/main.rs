@@ -21,8 +21,10 @@ use schemars::schema_for;
 use std::fmt::{Display, Formatter};
 use std::path::{Path, PathBuf};
 
+mod run_log;
 mod runs;
 
+use run_log::{RUN_LOG, RunLogWriter, TeeLogger};
 use runs::{Run, RunDirArgs, RunRequest};
 
 #[derive(Copy, Clone, ValueEnum)]
@@ -209,32 +211,49 @@ enum Commands {
     // },
 }
 
-fn build_logger(debug: bool) -> env_logger::Logger {
-    let mut builder = env_logger::Builder::new();
-
-    builder.format_timestamp_micros().format_level(true);
-
+/// The CLI's logger: records go to stderr, and into the `run.log` of the run in progress
+/// (see [`run_log`]), with the same format and filters.
+fn build_logger(debug: bool) -> TeeLogger<env_logger::Logger, env_logger::Logger> {
     let level = if debug {
         log::LevelFilter::Debug
     } else {
         log::LevelFilter::Info
     };
+    let build = |target: env_logger::Target, write_style: env_logger::WriteStyle| {
+        let mut builder = env_logger::Builder::new();
+        builder
+            .format_timestamp_micros()
+            .format_level(true)
+            .target(target)
+            .write_style(write_style)
+            .filter_module("pywr_v1_schema", level)
+            .filter_module("pywr_core", level)
+            .filter_module("pywr_schema", level)
+            .filter_module("pywr_runner_service", level)
+            .filter_module("pywr_cli", level);
+        builder.build()
+    };
 
-    builder
-        .target(env_logger::Target::Stderr)
-        .filter_module("pywr_v1_schema", level)
-        .filter_module("pywr_core", level)
-        .filter_module("pywr_schema", level)
-        .filter_module("pywr_runner_service", level)
-        .filter_module("pywr_cli", level);
-
-    builder.build()
+    TeeLogger {
+        first: build(env_logger::Target::Stderr, env_logger::WriteStyle::Auto),
+        second: build(
+            env_logger::Target::Pipe(Box::new(RunLogWriter(&RUN_LOG))),
+            env_logger::WriteStyle::Never,
+        ),
+    }
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
     pywr_runner_service::install_log_router_with(Box::new(build_logger(cli.debug)))
         .map_err(|_| anyhow::anyhow!("a global logger has already been installed"))?;
+    // Only the run commands write a run log; the others need not keep records for one.
+    if !matches!(
+        cli.command,
+        Commands::Run { .. } | Commands::RunMulti { .. } | Commands::RunProject { .. }
+    ) {
+        RUN_LOG.detach();
+    }
 
     match &cli.command {
         Commands::Convert {
@@ -571,8 +590,7 @@ fn run(
         threads,
         output_files: schema_v2.output_files(),
     })?;
-    run.write_model(&schema_v2)?;
-    let result = (|| {
+    let result = run.write_model(&schema_v2).and_then(|()| {
         let mut builder = schema_v2
             .create_model_builder(&FileSystem, data_path, run.output_path())
             .context("Failed to create the model from its schema")
@@ -580,7 +598,7 @@ fn run(
         builder.run_metadata(run.metadata());
         let model = builder.build().context("Failed to build the model")?;
         run_with_solver!(model, solver, threads, ignore_feature_requirements).context("Failed to run the model")
-    })();
+    });
     run.finish(result)?;
 
     Ok(())
@@ -636,8 +654,7 @@ fn run_multi(
         threads: 1,
         output_files: schema_v2.output_files(),
     })?;
-    run.write_model(&schema_v2)?;
-    let result = (|| {
+    let result = run.write_model(&schema_v2).and_then(|()| {
         let mut builder = schema_v2
             .create_model_builder(&FileSystem, data_path, run.output_path())
             .context("Failed to create the model from its schema")
@@ -661,7 +678,7 @@ fn run_multi(
             Solver::Microlp => model.run(&MicroLpSolverSettings::default()),
         }
         .context("Failed to run the model")
-    })();
+    });
     run.finish(result)?;
 
     Ok(())
@@ -769,8 +786,7 @@ fn run_project(
                 .with_context(|| format!("Failed to merge the networks of model definition `{definition}`"))?;
             check_schema(schema.validate())?;
             let mut run = Run::start(request(project_metadata, schema.output_files()))?;
-            run.write_model(&schema)?;
-            let result = (|| {
+            let result = run.write_model(&schema).and_then(|()| {
                 let mut builder = schema
                     .create_model_builder(&FileSystem, data_path, run.output_path())
                     .context("Failed to create the model from its schema")
@@ -778,7 +794,7 @@ fn run_project(
                 builder.run_metadata(run.metadata());
                 let model = builder.build().context("Failed to build the model")?;
                 run_with_solver!(model, solver, threads, ignore_feature_requirements).context("Failed to run the model")
-            })();
+            });
             run.finish(result)?;
         }
         pywr_project::Composed::MultiModel(composed) => {
@@ -789,8 +805,7 @@ fn run_project(
                 .with_context(|| format!("Failed to merge the networks of multi-model definition `{definition}`"))?;
             check_schema(schema.validate())?;
             let mut run = Run::start(request(project_metadata, schema.output_files()))?;
-            run.write_model(&schema)?;
-            let result = (|| {
+            let result = run.write_model(&schema).and_then(|()| {
                 let mut builder = schema
                     .create_model_builder(&FileSystem, data_path, run.output_path())
                     .context("Failed to create the model from its schema")
@@ -798,7 +813,7 @@ fn run_project(
                 builder.run_metadata(run.metadata());
                 let model = builder.build().context("Failed to build the model")?;
                 run_with_solver!(model, solver, threads, ignore_feature_requirements).context("Failed to run the model")
-            })();
+            });
             run.finish(result)?;
         }
     }
