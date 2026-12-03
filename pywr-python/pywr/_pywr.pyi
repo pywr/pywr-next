@@ -171,23 +171,37 @@ class MultiNetworkModelSchema:
         """Build the schema in to a Pywr model."""
 
 class Model:
-    def run(self, solver_name: str, solver_kwargs: dict | None = None) -> ModelResult:
+    def run(
+        self,
+        solver_name: str,
+        solver_kwargs: dict | None = None,
+        *,
+        component_timings: bool = False,
+    ) -> ModelResult:
         """Run the model using the specified solver.
 
         Args:
             solver_name: The name of the solver to use.
             solver_kwargs: Optional keyword arguments to pass to the solver.
+            component_timings: Collect and report the time spent in each component.
+                This slows the run down.
         """
 
 class MultiNetworkModel:
     def run(
-        self, solver_name: str, solver_kwargs: dict | None = None
+        self,
+        solver_name: str,
+        solver_kwargs: dict | None = None,
+        *,
+        component_timings: bool = False,
     ) -> MultiNetworkModelResult:
         """Run the model using the specified solver.
 
         Args:
             solver_name: The name of the solver to use.
             solver_kwargs: Optional keyword arguments to pass to the solver.
+            component_timings: Collect and report the time spent in each component.
+                This slows the run down.
         """
 
 class ModelResult:
