@@ -4821,23 +4821,42 @@ mod test {
     }
 
     #[test]
-    fn two_networks_must_not_write_the_same_output_file() {
+    fn two_networks_must_not_write_the_same_absolute_output_file() {
         let root = project_with_nets();
-        write_json(
-            &root.path().join("nets/out.json"),
-            serde_json::json!({
-                "nodes": [],
-                "edges": [],
-                "outputs": [{"type": "HDF5", "meta": {"name": "out"}, "filename": "out.h5", "metric_set": "all"}]
-            }),
-        );
+        let write_output = |filename: &Path| {
+            write_json(
+                &root.path().join("nets/out.json"),
+                serde_json::json!({
+                    "nodes": [],
+                    "edges": [],
+                    "outputs": [{"type": "HDF5", "meta": {"name": "out"}, "filename": filename, "metric_set": "all"}]
+                }),
+            );
+        };
         let mut networks = joint_networks();
         networks[1].include = vec![selection("nets", Some(vec!["c.json", "out.json"]), false)];
         let mut manifest = multi_model_manifest(networks);
         manifest.models[0].include = vec![selection("nets", Some(vec!["a.json", "out.json"]), false)];
+
+        // A relative file is written into each network's own output directory, so it can be
+        // shared.
+        write_output(Path::new("out.h5"));
+        manifest
+            .compose_multi_model(root.path(), "joint", OPTIONS)
+            .unwrap()
+            .load()
+            .unwrap()
+            .into_multi_model_schema(&Default::default())
+            .unwrap();
+
+        let absolute = root.path().join("out.h5");
+        write_output(&absolute);
         assert_eq!(
             joint_schema_error(&manifest, root.path()),
-            "The networks `company` and `river` both write the output file `out.h5`."
+            format!(
+                "The networks `company` and `river` both write the output file `{}`.",
+                absolute.display()
+            )
         );
     }
 

@@ -29,7 +29,7 @@ mod visit;
 pub use digest::{Checksum, ChecksumError};
 pub use error::{ComponentConversionError, ConversionError, SchemaError};
 pub use files::{FileProvider, FileSystem, InputFile, MemoryFiles};
-pub use model::{ModelSchema, ModelSchemaReadError, MultiNetworkModelSchema};
+pub use model::{ModelSchema, ModelSchemaReadError, MultiNetworkModelSchema, network_output_path};
 #[cfg(feature = "core")]
 pub use model::{ModelSchemaBuildError, MultiNetworkModelSchemaBuildError};
 #[cfg(feature = "core")]

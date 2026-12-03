@@ -168,7 +168,11 @@ class MultiNetworkModelSchema:
     def build(
         self, data_path: PathLike | None = None, output_path: PathLike | None = None
     ) -> MultiNetworkModel:
-        """Build the schema in to a Pywr model."""
+        """Build the schema in to a Pywr model.
+
+        Each network writes its outputs with relative file names into its own directory
+        below ``output_path``, named after the network.
+        """
 
 class Model:
     def run(self, solver_name: str, solver_kwargs: dict | None = None) -> ModelResult:

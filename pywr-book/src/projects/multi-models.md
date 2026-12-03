@@ -100,9 +100,11 @@ receiving network uses the value through a metric of type `InterNetworkTransfer`
 transfer must come from another network of the same multi-model, and transfers into one network must have
 unique names. Once the networks are composed, each transfer is also checked to read a node, virtual node or
 parameter that exists in its source network, and each `InterNetworkTransfer` a network reads must be
-declared as a transfer into it. A model that is not part of a multi-model may not read any. Two networks of
-a multi-model may not write the same output file, which is easy to do by accident when they are built from
-models that share a base model.
+declared as a transfer into it. A model that is not part of a multi-model may not read any.
+
+Each network of a multi-model writes its outputs into its own directory below the run's output directory,
+named after the network, so networks built from models that share a base model can use the same output file
+names. Two networks may still not write the same file at an absolute path.
 
 Transfers can be listed inline in `transfers`, kept in a separate file named by `transfers_file`, or both.
 A transfers file contains a JSON list in the same format as `transfers`, which is useful when there are many.

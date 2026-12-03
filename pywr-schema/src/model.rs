@@ -935,6 +935,21 @@ pub enum MultiNetworkModelSchemaBuildError {
         #[source]
         source: Box<SchemaError>,
     },
+    #[error(
+        "The networks `{first}` and `{second}` would both write their outputs into the directory `{directory}`; rename one of them."
+    )]
+    NetworkOutputDirectoryClash {
+        first: String,
+        second: String,
+        directory: String,
+    },
+    #[error("Failed to create the output directory `{path}` of network `{name}`.")]
+    NetworkOutputDirectory {
+        name: String,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 /// A Pywr model containing multiple link networks.
@@ -1010,6 +1025,28 @@ pub struct MultiNetworkModelSchema {
 
 /// Where a multi-network model reads a network given by `path`: relative to `data_path`, if
 /// there is one.
+/// The directory a network of a multi-network model writes its outputs into: a directory below
+/// the model's output directory named after the network, made safe for a directory name by
+/// [`sanitise_segment`](pywr_output_metadata::run::sanitise_segment).
+///
+/// Each network writing into its own directory means that two networks' outputs can never
+/// overwrite each other, even when they have the same file names.
+pub fn network_output_path(output_path: &Path, network: &str) -> PathBuf {
+    output_path.join(pywr_output_metadata::run::sanitise_segment(network))
+}
+
+/// Whether any of `network`'s outputs writes a file at a relative path, which is resolved
+/// against the network's output directory.
+#[cfg(feature = "core")]
+fn writes_relative_files(network: &NetworkSchema) -> bool {
+    network
+        .outputs
+        .iter()
+        .flatten()
+        .filter_map(|output| output.filename())
+        .any(Path::is_relative)
+}
+
 fn network_file_path(path: &Path, data_path: Option<&Path>) -> PathBuf {
     match data_path {
         Some(data_path) if path.is_relative() => data_path.join(path),
@@ -1127,6 +1164,19 @@ impl MultiNetworkModelSchema {
         let mut schemas: Vec<(NetworkSchema, LoadedTableCollection, LoadedTimeSeriesCollection)> =
             Vec::with_capacity(self.networks.len());
 
+        // Each network writes its outputs into its own directory, so no two may share one.
+        let mut output_directories: HashMap<String, &str> = HashMap::with_capacity(self.networks.len());
+        for network_entry in &self.networks {
+            let directory = pywr_output_metadata::run::sanitise_segment(&network_entry.name);
+            if let Some(first) = output_directories.insert(directory.clone(), &network_entry.name) {
+                return Err(MultiNetworkModelSchemaBuildError::NetworkOutputDirectoryClash {
+                    first: first.to_string(),
+                    second: network_entry.name.clone(),
+                    directory,
+                });
+            }
+        }
+
         // First load all the networks
         // These will contain any parameters that are referenced by the inter-model transfers
         // Because of potential circular references, we need to load all the networks first.
@@ -1134,47 +1184,42 @@ impl MultiNetworkModelSchema {
             // Load the network itself
             let mut network_builder = pywr_core::network::NetworkBuilder::default();
 
-            let (schema, tables, time_series) = match &network_entry.network {
+            let schema = match &network_entry.network {
                 NetworkSchemaRef::Path(path) => {
                     let pth = network_file_path(path, data_path);
-
-                    let network_schema = NetworkSchema::from_files(files, &pth)
-                        .map_err(|source| MultiNetworkModelSchemaBuildError::NetworkReadError { path: pth, source })?;
-
-                    let (tables, time_series) = network_schema
-                        .add_to_network(
-                            &mut network_builder,
-                            &domain,
-                            files,
-                            data_path,
-                            output_path,
-                            &network_entry.transfers,
-                        )
-                        .map_err(|source| MultiNetworkModelSchemaBuildError::NetworkBuildError {
-                            name: network_entry.name.clone(),
-                            source: Box::new(source),
-                        })?;
-
-                    (network_schema, tables, time_series)
+                    NetworkSchema::from_files(files, &pth)
+                        .map_err(|source| MultiNetworkModelSchemaBuildError::NetworkReadError { path: pth, source })?
                 }
-                NetworkSchemaRef::Inline(network_schema) => {
-                    let (tables, time_series) = network_schema
-                        .add_to_network(
-                            &mut network_builder,
-                            &domain,
-                            files,
-                            data_path,
-                            output_path,
-                            &network_entry.transfers,
-                        )
-                        .map_err(|source| MultiNetworkModelSchemaBuildError::NetworkBuildError {
-                            name: network_entry.name.clone(),
-                            source: Box::new(source),
-                        })?;
-
-                    (network_schema.clone(), tables, time_series)
-                }
+                NetworkSchemaRef::Inline(network_schema) => network_schema.clone(),
             };
+
+            let network_output_path =
+                output_path.map(|output_path| network_output_path(output_path, &network_entry.name));
+            if let Some(directory) = &network_output_path
+                && writes_relative_files(&schema)
+            {
+                std::fs::create_dir_all(directory).map_err(|source| {
+                    MultiNetworkModelSchemaBuildError::NetworkOutputDirectory {
+                        name: network_entry.name.clone(),
+                        path: directory.clone(),
+                        source,
+                    }
+                })?;
+            }
+
+            let (tables, time_series) = schema
+                .add_to_network(
+                    &mut network_builder,
+                    &domain,
+                    files,
+                    data_path,
+                    network_output_path.as_deref(),
+                    &network_entry.transfers,
+                )
+                .map_err(|source| MultiNetworkModelSchemaBuildError::NetworkBuildError {
+                    name: network_entry.name.clone(),
+                    source: Box::new(source),
+                })?;
 
             schemas.push((schema, tables, time_series));
 
@@ -1976,7 +2021,7 @@ mod tests {
 #[cfg(test)]
 #[cfg(feature = "core")]
 mod core_tests {
-    use super::{ModelSchema, MultiNetworkModelSchema};
+    use super::{ModelSchema, MultiNetworkModelSchema, MultiNetworkModelSchemaBuildError};
     use crate::FileSystem;
     use crate::agg_funcs::AggFunc;
     use crate::meta::NamedMeta;
@@ -2163,6 +2208,85 @@ mod core_tests {
         }
         let builder = schema.create_model_builder(&FileSystem, None, None).unwrap();
         builder.build().unwrap();
+    }
+
+    /// A two-day multi-network model with a network for each of `names`, each supplying 10 a
+    /// day to its demand. A network whose name is in `with_outputs` writes `outputs.csv`.
+    fn multi_network_with_outputs(names: &[&str], with_outputs: &[&str]) -> MultiNetworkModelSchema {
+        let networks: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let mut network = serde_json::json!({
+                    "nodes": [
+                        { "meta": { "name": "supply" }, "type": "Input", "max_flow": { "type": "Literal", "value": 15.0 } },
+                        {
+                            "meta": { "name": "demand" },
+                            "type": "Output",
+                            "max_flow": { "type": "Literal", "value": 10.0 },
+                            "cost": { "type": "Literal", "value": -10.0 }
+                        }
+                    ],
+                    "edges": [{ "from_node": "supply", "to_node": "demand" }]
+                });
+                if with_outputs.contains(name) {
+                    network["metric_sets"] = serde_json::json!([
+                        { "meta": { "name": "nodes" }, "filters": { "all_nodes": "Default" } }
+                    ]);
+                    network["outputs"] = serde_json::json!([
+                        { "meta": { "name": "out" }, "type": "CSV", "format": "Long", "filename": "outputs.csv", "metric_set": "nodes" }
+                    ]);
+                }
+                serde_json::json!({ "name": name, "network": network, "transfers": [] })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "metadata": { "title": "Networks with outputs" },
+            "time": { "start": "2021-01-01", "end": "2021-01-02", "timestep": { "type": "Days", "days": 1 } },
+            "networks": networks
+        }))
+        .unwrap()
+    }
+
+    /// Each network writes its outputs into its own directory, so two networks' outputs with
+    /// the same file name do not overwrite each other.
+    #[test]
+    fn test_multi_network_outputs_go_into_a_directory_per_network() {
+        let output = tempfile::tempdir().unwrap();
+        let schema = multi_network_with_outputs(&["upstream", "down/stream", "quiet"], &["upstream", "down/stream"]);
+        let model = schema
+            .create_model_builder(&FileSystem, None, Some(output.path()))
+            .unwrap()
+            .build()
+            .unwrap();
+        model.run(&ClpSolverSettings::default()).unwrap();
+
+        for directory in ["upstream", "down-stream"] {
+            let csv = std::fs::read_to_string(output.path().join(directory).join("outputs.csv")).unwrap();
+            assert!(csv.contains("demand"), "{directory}: {csv}");
+        }
+        assert!(!output.path().join("outputs.csv").exists());
+        // A network without outputs gets no directory.
+        assert!(!output.path().join("quiet").exists());
+        assert_eq!(
+            super::network_output_path(output.path(), "down/stream"),
+            output.path().join("down-stream")
+        );
+    }
+
+    #[test]
+    fn test_multi_network_names_must_give_distinct_output_directories() {
+        let schema = multi_network_with_outputs(&["down/stream", "down:stream"], &[]);
+        let Err(error) = schema.create_model_builder(&FileSystem, None, None) else {
+            panic!("two networks were given the same output directory");
+        };
+        assert!(
+            matches!(
+                &error,
+                MultiNetworkModelSchemaBuildError::NetworkOutputDirectoryClash { first, second, directory }
+                    if first == "down/stream" && second == "down:stream" && directory == "down-stream"
+            ),
+            "{error:?}"
+        );
     }
 
     /// Test the multi1 model

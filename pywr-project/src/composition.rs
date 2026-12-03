@@ -479,15 +479,24 @@ fn check_transfers_declared(networks: &[MultiNetworkEntry]) -> Result<(), Compos
     Ok(())
 }
 
-/// Check that no two networks write the same output file, which would fail or overwrite each
-/// other's output when the model runs.
+/// Check that no two networks write the same output file at an absolute path, which would
+/// fail or overwrite each other's output when the model runs.
+///
+/// A relative output file cannot be shared: each network of a multi-network model writes its
+/// relative outputs into its own directory, named after the network.
 fn check_output_files(networks: &[MultiNetworkEntry]) -> Result<(), ComposeToSchemaError> {
     let mut written: Vec<(&Path, &str)> = Vec::new();
     for entry in networks {
         let NetworkSchemaRef::Inline(network) = &entry.network else {
             continue;
         };
-        for filename in network.outputs.iter().flatten().filter_map(|output| output.filename()) {
+        let absolute = network
+            .outputs
+            .iter()
+            .flatten()
+            .filter_map(|output| output.filename())
+            .filter(|filename| filename.is_absolute());
+        for filename in absolute {
             if let Some((_, first)) = written
                 .iter()
                 .find(|(other, name)| *other == filename && *name != entry.name)

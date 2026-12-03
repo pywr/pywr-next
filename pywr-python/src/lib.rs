@@ -517,6 +517,9 @@ impl PyMultiNetworkModelSchema {
     }
 
     /// Build the schema in to a Pywr model.
+    ///
+    /// Each network writes its outputs with relative file names into its own directory below
+    /// `output_path`, named after the network.
     #[pyo3(signature = (data_path=None, output_path=None))]
     fn build(&mut self, data_path: Option<PathBuf>, output_path: Option<PathBuf>) -> PyResult<PyMultiNetworkModel> {
         let builder = self

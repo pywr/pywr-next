@@ -16,7 +16,10 @@ use pywr_core::solvers::HighsSolverSettings;
 #[cfg(feature = "microlp")]
 use pywr_core::solvers::MicroLpSolverSettings;
 use pywr_core::solvers::{BuiltInSolver, BuiltInSolverConfig};
-use pywr_schema::{FileProvider, FileSystem, ModelSchema, MultiNetworkModelSchema, NetworkSchema, NetworkSchemaRef};
+use pywr_schema::{
+    FileProvider, FileSystem, ModelSchema, MultiNetworkModelSchema, NetworkSchema, NetworkSchemaRef,
+    network_output_path,
+};
 use std::any::Any;
 use std::collections::HashSet;
 use std::sync::mpsc::{self, Receiver};
@@ -58,6 +61,13 @@ pub enum BackendError {
     ArrowStreamWithNetwork { name: String, network: String },
     #[error("Arrow stream `{name}` names network `{network}`, which is not in the model.")]
     ArrowStreamNetworkNotFound { name: String, network: String },
+    #[error("Failed to create the directory `{path}` for Arrow stream `{name}`.")]
+    ArrowStreamDirectory {
+        name: String,
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("Model step error.")]
     ModelStepError(#[from] ModelStepError),
     #[error("Model finalisation error.")]
@@ -112,6 +122,7 @@ impl BackendError {
             (Self::MultiNetworkModelSetupError(MultiNetworkModelSetupError::RecorderSetupError { .. }), _) => {
                 RunFailureStage::Recorder
             }
+            (Self::ArrowStreamDirectory { .. }, _) => RunFailureStage::Recorder,
             (Self::ModelSetupError(pywr_core::models::ModelSetupError::RecorderSetupError(_)), _) => {
                 RunFailureStage::Recorder
             }
@@ -277,7 +288,8 @@ fn apply_result_options_to_multi_network_schema(
 }
 
 /// Where each requested Arrow stream is written: its file, resolved against `output_path`, or
-/// memory. Each stream must have its own name, since commits are routed by it, a filename
+/// memory. A relative file of a stream that names a network is resolved against that network's
+/// output directory, where the network's own outputs go. Each stream must have its own name, since commits are routed by it, a filename
 /// exactly when the runner writes streams to files, and a network exactly when the model has
 /// several.
 fn arrow_stream_sinks(
@@ -297,8 +309,11 @@ fn arrow_stream_sinks(
         check_arrow_stream_network(options, multi_network)?;
         sinks.push(match (sink, &options.filename) {
             (ArrowStreamSinkKind::File, Some(filename)) => {
-                ArrowStreamSink::File(match (output_path, filename.is_relative()) {
-                    (Some(output_directory), true) => output_directory.join(filename),
+                ArrowStreamSink::File(match (output_path, filename.is_relative(), &options.network) {
+                    (Some(output_directory), true, Some(network)) => {
+                        network_output_path(output_directory, network).join(filename)
+                    }
+                    (Some(output_directory), true, None) => output_directory.join(filename),
                     _ => filename.clone(),
                 })
             }
@@ -407,9 +422,19 @@ fn apply_arrow_stream_recorders_to_model_builder(
         let mut recorder_builder =
             ArrowStreamOutputBuilder::new(&options.name, sink, &options.metric_set, options.batch_size);
         recorder_builder.commit_sender(commit_sender.clone());
-        model_builder
-            .network_builder(options)?
-            .recorder(Box::new(recorder_builder));
+        let network_builder = model_builder.network_builder(options)?;
+        // A network's output directory exists only if the network has outputs of its own, so
+        // create it, now that the network is known to be in the model.
+        if options.network.is_some()
+            && let Some(directory) = filename.as_deref().and_then(std::path::Path::parent)
+        {
+            std::fs::create_dir_all(directory).map_err(|source| BackendError::ArrowStreamDirectory {
+                name: options.name.clone(),
+                path: directory.to_path_buf(),
+                source,
+            })?;
+        }
+        network_builder.recorder(Box::new(recorder_builder));
 
         descriptors.push(ArrowStreamDescriptor {
             name: options.name.clone(),
@@ -1122,7 +1147,8 @@ mod tests {
             ("supplier", "network1", "demand1", 10.0),
             ("receiver", "network2", "demand2", 10.0),
         ] {
-            let columns = read_metric_columns(&output.path().join(format!("{stream}.arrow")));
+            // Each network's stream is written into the network's own output directory.
+            let columns = read_metric_columns(&output.path().join(network).join(format!("{stream}.arrow")));
             assert!(
                 columns
                     .iter()
@@ -1183,5 +1209,7 @@ mod tests {
             error,
             BackendError::ArrowStreamNetworkNotFound { name, network } if name == "values" && network == "network3"
         ));
+        // No directory is created for a network that is not in the model.
+        assert!(!output.path().join("network3").exists());
     }
 }
