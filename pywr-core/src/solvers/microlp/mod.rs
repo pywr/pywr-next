@@ -36,14 +36,12 @@ impl MicroLpSolver {
             .map(|(((lb, ub), obj_coeff), c_ty)| match c_ty {
                 ColType::Continuous => problem.add_var(*obj_coeff, (*lb, *ub)),
                 ColType::Integer => {
-                    let ub = *ub as i32;
-                    let lb = *lb as i32;
-
-                    if lb == 0 && ub == 1 {
+                    if *lb == 0.0 && *ub == 1.0 {
                         // Binary variable
                         problem.add_binary_var(*obj_coeff)
                     } else {
-                        problem.add_integer_var(*obj_coeff, (lb, ub))
+                        // microlp rounds fractional bounds inward and accepts infinite ones.
+                        problem.add_integer_var(*obj_coeff, (*lb, *ub))
                     }
                 }
             })

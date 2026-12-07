@@ -43,8 +43,8 @@ categories = ["science", "simulation"]
 [workspace.dependencies]
 ahash = "0.8"
 anyhow = "1.0"
-arrow = { version = "60.1" }
-arrow-schema = "60.1"
+arrow = { version = "60.2" }
+arrow-schema = "60.2"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = "4.6"
@@ -57,7 +57,7 @@ float-cmp = "0.10"
 # Named only so the wasm builds can turn on its `wasm_js` feature.
 getrandom = "0.4"
 hdf5-metno = { version = "0.15", features = ["static", "zlib"] }
-highs-sys = "1.14"
+highs-sys = "1.16"
 heck = "0.5"
 hex = "0.4.3"
 interprocess = "2.4"
@@ -65,7 +65,7 @@ jiff = { version = "0.2", features = ["serde"] }
 libc = "0.2"
 log = "0.4"
 md-5 = "0.11"
-microlp = "0.8.0"
+microlp = "0.9"
 ndarray = "0.17"
 nalgebra = "0.35"
 nalgebra-sparse = "0.12"
@@ -94,7 +94,7 @@ tempfile = "3.27"
 thiserror = "2.0"
 uuid = { version = "1", features = ["v4"] }
 web-time = "1.1"
-wide = "1.4.0"
+wide = "1.7"
 
 [workspace.metadata.docs.rs]
 rustdoc-args = ["--html-in-header", "katex-header.html"]
