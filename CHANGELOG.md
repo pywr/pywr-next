@@ -4,6 +4,96 @@ This changelog records changes since the v2.0.0 beta series.
 
 The versioned entries below record implementation-level changes.
 
+## [2.0.0-rc4] - 2026-12-07
+
+### 🚀 Features
+
+- *(project)* Add reusable network definitions to project manifests. (#934)
+- *(project)* Add sub-networks to project manifests.
+- *(project)* Add multi-models to project manifests.
+- *(project)* Add external project dependencies to project manifests.
+- *(project)* Expose a composition's base model and includes before loading.
+- *(project)* Report unresolved placeholders as structured values.
+- *(project)* [**breaking**] Activate sub-networks with `sub_networks` on network definitions and multi-model networks.
+- *(project)* [**breaking**] Choose a multi-model's domain and each network's source by `type`.
+- *(project)* Add a read-only layout of a resolved project.
+- Record run metadata in Arrow and Parquet outputs.
+- Run multi-network models in the runner.
+- *(schema)* Apply virtual storage costs to their nodes.
+- *(schema)* Read the flow and volume constraints of more nodes.
+- *(schema)* Read the cost of a node.
+- *(schema)* Read the constraints and cost of virtual nodes.
+- *(core)* [**breaking**] Require a sub-name for every node. (#996)
+- *(schema)* Output the attributes of the core nodes a node builds. (#976)
+- *(output)* [**breaking**] Identify the source of a metric column by its structure.
+- *(schema)* [**breaking**] Let the node filters of a metric set add every attribute.
+- *(schema)* [**breaking**] Remove the `Node` variant of `IndexMetric`. (#983)
+- *(cli)* Print a converted model to stdout when the output is `-`.
+- *(python)* Add a `component_timings` option to running a model.
+- [**breaking**] Type inter-network transfers as float or index. (#982)
+- [**breaking**] Aggregate memory outputs by scenario group (#985)
+
+### 🐛 Bug Fixes
+
+- *(cli)* Report errors instead of panicking when running a model.
+- *(cli)* List the problems of a network given by path.
+- *(project)* Leave empty lists and unset options out of saved manifests.
+- *(project)* Name the kind of definition in problems, and report repeated network references.
+- *(project)* Reach each network file through only one network set.
+- *(project)* Check data directories exist, and rebase data paths with forward slashes.
+- *(project)* Check multi-models' transfers, output files and set limits more closely.
+- *(project)* Check every pin on a dependency's manifest, and hash it with LF line endings.
+- *(project)* Report a dependency that leads back to the root project as a cycle.
+- *(project)* Name a dependency in problems as the referring project names it.
+- *(project)* Check a dependency's model against its own project's set limits.
+- *(project)* Only stop a definition for problems in the dependencies it uses.
+- *(cli)* Create the output directory if it does not exist.
+- *(project)* Hold an active sub-network to its set limits in any project.
+- *(schema)* Convert ratchet field of v1 threshold parameters
+- *(schema)* Read the absolute volume in a converted v1 polynomial by default (#974)
+- *(runner)* Report an unreadable network file as a model build failure.
+- *(core)* Calculate a parameter that reads a node's constraint after the parameters that set it.
+- *(core)* Read a node's flow constraint as the value the solver used.
+- *(output)* Require the sub-name of a core node source.
+- *(schema)* Report v1 components without a v2 equivalent as conversion errors.
+- *(core)* Return errors instead of panicking or reporting vaguely.
+- *(core)* [**breaking**] Make component timings opt-in and consistent across run paths.
+
+### 🚜 Refactor
+
+- *(project)* Use a single resolver for manifest validation and composition.
+- *(cli)* Use the solver macro in `run` too.
+- *(core)* Define the `AggValues` alias once in `agg_funcs`. (#1006)
+
+### 📚 Documentation
+
+- *(project)* Add an example multi-file project.
+- *(book)* Add a chapter on pywr-project.
+- *(book)* Add a provenance example to the projects chapter.
+- *(book)* Say that an active dependency sub-network's limits apply in full.
+- Fix rustdoc warnings. (#966)
+- Document that the IPM solvers do not enforce minimum flows.
+
+### ⚡ Performance
+
+- Add benchmark for GIL contention with Python parameters.
+- Keep a persistent Python thread state on Rayon worker threads.
+- Reduce per-call overhead of Python parameters.
+- *(core)* Only read the clock for parameter timings when collecting them.
+- *(core)* Avoid heap allocation when aggregating parameter values. (#1005)
+
+### 🎨 Styling
+
+- Format the before-solve parameter.
+
+### 🧪 Testing
+
+- *(project)* Build the expected data directory path portably.
+
+### ⚙️ Miscellaneous Tasks
+
+- Resolve or remove stale TODO comments.
+
 ## [2.0.0-rc3] - 2026-11-18
 
 v2.0.0-rc2 was tagged but never published to PyPI because its release pipeline failed the cargo-deny check; this release supersedes it.
