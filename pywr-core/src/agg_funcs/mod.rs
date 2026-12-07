@@ -7,6 +7,9 @@ pub use py::PyAggFunc;
 use crate::recorders::PeriodValue;
 use thiserror::Error;
 
+/// Values collected for aggregation; stored inline (no heap allocation) for small numbers of values.
+pub(crate) type AggValues<T> = smallvec::SmallVec<[T; 8]>;
+
 #[derive(Error, Debug)]
 pub enum AggFuncError {
     /// Error occurred in a Python aggregation function.
