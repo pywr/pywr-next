@@ -93,14 +93,12 @@ impl AggFuncF64 {
         let agg_value = match self {
             Self::Sum => values.into_iter().sum(),
             Self::Mean => {
-                let iter = values.into_iter();
-                let count = iter.size_hint().0;
-                if count == 0 {
-                    0.0
-                } else {
-                    let total: f64 = iter.sum();
-                    total / count as f64
-                }
+                // Count while summing so the result is correct for any iterator, not only
+                // those that report an exact `size_hint`.
+                let (total, count) = values
+                    .into_iter()
+                    .fold((0.0, 0usize), |(total, count), v| (total + *v, count + 1));
+                if count == 0 { 0.0 } else { total / count as f64 }
             }
             Self::Max => {
                 let mut total = f64::MIN;
