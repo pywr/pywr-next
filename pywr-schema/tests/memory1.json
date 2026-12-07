@@ -116,7 +116,10 @@
             "type": "Max"
           },
           "scenario": {
-            "type": "Sum"
+            "type": "All",
+            "func": {
+              "type": "Sum"
+            }
           }
         }
       }

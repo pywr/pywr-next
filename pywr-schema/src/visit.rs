@@ -992,7 +992,10 @@ mod tests {
             { "meta": { "name": "csv-out" }, "type": "CSV", "format": "Long", "filename": "out.csv",
               "metric_set": ["csv-output-metric-set-1", "csv-output-metric-set-2"] },
             { "meta": { "name": "hdf-out" }, "type": "HDF5", "filename": "out.h5", "metric_set": "hdf5-output-metric-set" },
-            { "meta": { "name": "memory-out" }, "type": "Memory", "metric_set": "memory-output-metric-set" }
+            { "meta": { "name": "memory-out" }, "type": "Memory", "metric_set": "memory-output-metric-set",
+              "aggregation": { "scenario": { "type": "ByGroup", "steps": [
+                  { "group": "memory-output-scenario-group", "func": { "type": "Sum" } }
+              ] } } }
         ]
     }
     "#;
@@ -1000,7 +1003,7 @@ mod tests {
     /// Every reference in [`NETWORK_WITH_REFERENCES`], sorted. Definitions are absent: the metric
     /// set `ms1` is defined but never named, and the `edges` entry contributes only its endpoints.
     /// So is `time-series-column`, which resolves in the time series' own data.
-    const EXPECTED_REFERENCES: [&str; 26] = [
+    const EXPECTED_REFERENCES: [&str; 27] = [
         "Edge:metric-edge-from->metric-edge-to",
         "LocalParameter:index-metric-local-parameter",
         "LocalParameter:node-local-parameter",
@@ -1018,6 +1021,7 @@ mod tests {
         "Parameter:node-parameter",
         "Parameter:virtual-node-local-parameter",
         "ScenarioGroup:constant-scenario-group",
+        "ScenarioGroup:memory-output-scenario-group",
         "ScenarioGroup:tables-array-scenario-group",
         "ScenarioGroup:time-series-columns-scenario-group",
         "Table:constant-scenario-values-table",
@@ -1168,6 +1172,7 @@ mod tests {
                 "output \"csv-out\": MetricSet:csv-output-metric-set-2",
                 "output \"hdf-out\": MetricSet:hdf5-output-metric-set",
                 "output \"memory-out\": MetricSet:memory-output-metric-set",
+                "output \"memory-out\": ScenarioGroup:memory-output-scenario-group",
                 "parameter \"constant-from-table\": Table:constant-value-table",
                 "parameter \"constant-scenario\": ScenarioGroup:constant-scenario-group",
                 "parameter \"constant-scenario\": Table:constant-scenario-values-table",

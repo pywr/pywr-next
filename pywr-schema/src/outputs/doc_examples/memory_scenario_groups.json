@@ -1,0 +1,32 @@
+{
+  "type": "Memory",
+  "meta": {
+    "name": "robust-deficit"
+  },
+  "metric_set": "deficits",
+  "aggregation": {
+    "metric": {
+      "type": "Sum"
+    },
+    "time": {
+      "type": "Mean"
+    },
+    "scenario": {
+      "type": "ByGroup",
+      "steps": [
+        {
+          "group": "replicate",
+          "func": {
+            "type": "Mean"
+          }
+        },
+        {
+          "group": "climate",
+          "func": {
+            "type": "Max"
+          }
+        }
+      ]
+    }
+  }
+}

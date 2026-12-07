@@ -32,7 +32,10 @@ use float_cmp::{ApproxEq, F64Margin, approx_eq};
 #[cfg(feature = "hdf5")]
 pub use hdf::{HDF5Recorder, HDF5RecorderBuilder};
 use jiff::civil::DateTime;
-pub use memory::{Aggregation, AggregationError, AggregationOrder, MemoryRecorder, MemoryRecorderBuilder};
+pub use memory::{
+    Aggregation, AggregationError, AggregationOrder, GroupedValue, GroupedValues, MemoryRecorder,
+    MemoryRecorderBuilder, ScenarioAggregation, ScenarioGroupAggregation,
+};
 pub use metric_set::{
     MetricSet, MetricSetBuilder, MetricSetBuilderError, MetricSetSaveError, MetricSetState, OutputMetric,
     UnresolvedOutputMetric,
@@ -243,7 +246,19 @@ fn jiff_datetime_to_arrow_timestamp_ms(dt: &DateTime) -> Result<i64, jiff::Error
 /// data. The implementation of this trait can provide methods to access the data in a convenient way.
 /// The data should be standalone and not require access to the model or other state.
 pub trait RecorderFinalResult: Any + Send + Sync {
+    /// The single aggregated value of the recorder.
+    ///
+    /// This is an error if the recorder's aggregation leaves any scenario group unaggregated;
+    /// use [`RecorderFinalResult::aggregated_values`] for those.
     fn aggregated_value(&self) -> Result<f64, RecorderAggregationError> {
+        Err(RecorderAggregationError::RecorderDoesNotSupportAggregation)
+    }
+
+    /// The aggregated values of the recorder, one for each combination of the scenario groups
+    /// its aggregation leaves unaggregated.
+    ///
+    /// When every scenario group is aggregated, this is a single value with no groups.
+    fn aggregated_values(&self) -> Result<GroupedValues, RecorderAggregationError> {
         Err(RecorderAggregationError::RecorderDoesNotSupportAggregation)
     }
 
@@ -326,6 +341,14 @@ pub enum RecorderBuilderError {
     },
     #[error("Metric set `{name}` not found.")]
     MetricSetNotFound { name: String },
+    #[error(
+        "The scenario aggregation names the scenario group `{group}`, which is not in the model's scenario domain."
+    )]
+    ScenarioGroupNotFound { group: String },
+    #[error(
+        "The scenario aggregation names the scenario group `{group}` more than once, but each group can only be aggregated once."
+    )]
+    DuplicateScenarioGroup { group: String },
 }
 
 pub trait RecorderBuilder: Debug {

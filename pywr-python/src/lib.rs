@@ -20,7 +20,7 @@ use pywr_core::models::{
 };
 use pywr_core::network::NetworkResult;
 use pywr_core::parameters::{ParameterInfo, PyScenarioIndex, PyTimestep};
-use pywr_core::recorders::LongFmtArrowRecord;
+use pywr_core::recorders::{GroupedValues, LongFmtArrowRecord};
 #[cfg(any(feature = "ipm-simd", feature = "ipm-ocl"))]
 use pywr_core::solvers::MultiStateSolverConfig;
 use pywr_core::solvers::SolverConfig;
@@ -79,6 +79,71 @@ fn export_schema(_py: Python, out_path: PathBuf) -> PyResult<()> {
     Ok(())
 }
 
+/// The aggregated values of an output, one for each combination of the scenario groups that
+/// its aggregation leaves unaggregated.
+#[pyclass(name = "GroupedValues", frozen)]
+struct PyGroupedValues {
+    inner: GroupedValues,
+}
+
+#[pymethods]
+impl PyGroupedValues {
+    /// The names of the scenario groups that are not aggregated, in the order of the model's
+    /// scenario domain. Empty when every group is aggregated.
+    #[getter]
+    fn groups(&self) -> Vec<String> {
+        self.inner.groups().to_vec()
+    }
+
+    /// The scenario labels of each value, one for each of the unaggregated groups.
+    #[getter]
+    fn labels<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyTuple>>> {
+        self.inner
+            .values()
+            .iter()
+            .map(|value| PyTuple::new(py, value.labels()))
+            .collect()
+    }
+
+    /// The scenario indices of each value, one for each of the unaggregated groups. These are
+    /// the indices in the full group, even when only a subset of the group is simulated.
+    #[getter]
+    fn indices<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyTuple>>> {
+        self.inner
+            .values()
+            .iter()
+            .map(|value| PyTuple::new(py, value.indices()))
+            .collect()
+    }
+
+    /// The values, in the order their first scenario was simulated.
+    #[getter]
+    fn values(&self) -> Vec<f64> {
+        self.inner.values().iter().map(|value| value.value()).collect()
+    }
+
+    /// The values in a dictionary, keyed by the tuple of their scenario labels.
+    fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let dict = PyDict::new(py);
+        for value in self.inner.values() {
+            dict.set_item(PyTuple::new(py, value.labels())?, value.value())?;
+        }
+        Ok(dict)
+    }
+
+    fn __len__(&self) -> usize {
+        self.inner.values().len()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "<GroupedValues groups={:?} with {} values>",
+            self.inner.groups(),
+            self.inner.values().len()
+        )
+    }
+}
+
 #[pyclass(name = "NetworkResult", frozen)]
 struct PyNetworkResult {
     inner: Arc<NetworkResult>,
@@ -87,12 +152,31 @@ struct PyNetworkResult {
 #[pymethods]
 impl PyNetworkResult {
     /// Get the aggregated value of a recorder by name, if it exists and can be aggregated.
+    ///
+    /// An output whose aggregation leaves any scenario group unaggregated has no single value;
+    /// use `aggregated_values` for it.
     pub fn aggregated_value(&self, name: &str) -> PyResult<f64> {
         self.inner
             .results
             .get(name)
             .ok_or_else(|| PyKeyError::new_err(format!("Output `{}` not found in results", name)))
             .and_then(|r| Ok(r.aggregated_value().map_err(PyRecorderAggregationError::from)?))
+    }
+
+    /// Get the aggregated values of a recorder by name, if it exists and can be aggregated.
+    ///
+    /// There is one value for each combination of the scenario groups that the output's
+    /// aggregation leaves unaggregated, or a single value when every group is aggregated.
+    pub fn aggregated_values(&self, name: &str) -> PyResult<PyGroupedValues> {
+        let result = self
+            .inner
+            .results
+            .get(name)
+            .ok_or_else(|| PyKeyError::new_err(format!("Output `{}` not found in results", name)))?;
+
+        let inner = result.aggregated_values().map_err(PyRecorderAggregationError::from)?;
+
+        Ok(PyGroupedValues { inner })
     }
 
     /// An iterator over the names of all available outputs.
@@ -641,6 +725,7 @@ fn pywr(py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyModelTimings>()?;
     m.add_class::<PyMultiNetworkModelTimings>()?;
     m.add_class::<PyNetworkResult>()?;
+    m.add_class::<PyGroupedValues>()?;
     m.add_class::<Metric>()?;
     m.add_class::<PyTimestep>()?;
     m.add_class::<PyScenarioIndex>()?;
