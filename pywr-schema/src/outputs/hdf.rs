@@ -129,4 +129,35 @@ mod tests {
         let version: hdf5_metno::types::VarLenUnicode = file.attr("PYWR_VERSION_STR").unwrap().read_scalar().unwrap();
         assert_eq!(version.as_str(), env!("CARGO_PKG_VERSION"));
     }
+
+    /// The scenario indices record each scenario's index in the schema as well as its index in
+    /// the simulation, which differ when a subset of a group is run.
+    #[test]
+    #[cfg(all(feature = "core", feature = "hdf5"))]
+    fn test_run_records_schema_indices() {
+        let mut schema = ModelSchema::from_str(&model_str()).unwrap();
+        schema.scenarios = Some(
+            serde_json::from_str(
+                r#"{ "groups": [{ "name": "replicate", "size": 3, "subset": { "type": "Indices", "indices": [1, 2] } }] }"#,
+            )
+            .unwrap(),
+        );
+
+        let temp_dir = TempDir::new().unwrap();
+        let model = schema
+            .create_model_builder(&FileSystem, None, Some(temp_dir.path()))
+            .unwrap()
+            .build()
+            .unwrap();
+        model.run(&ClpSolverSettings::default()).unwrap();
+
+        let file = hdf5_metno::File::open(temp_dir.path().join("outputs.h5")).unwrap();
+        let scenarios: Vec<pywr_core::recorders::H5ScenarioIndex> =
+            file.dataset("scenarios/indices").unwrap().read_raw().unwrap();
+        let indices: Vec<_> = scenarios
+            .iter()
+            .map(|s| (s.indices.to_vec(), s.schema_indices.to_vec()))
+            .collect();
+        assert_eq!(indices, [(vec![0], vec![1]), (vec![1], vec![2])]);
+    }
 }

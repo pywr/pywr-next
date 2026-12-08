@@ -253,4 +253,63 @@ mod tests {
         let row_group_rows: Vec<i64> = builder.metadata().row_groups().iter().map(|rg| rg.num_rows()).collect();
         assert_eq!(row_group_rows, vec![2, 2, 2]);
     }
+
+    /// A model that runs only the last two scenarios of a group of three.
+    #[cfg(feature = "core")]
+    const SUBSET_MODEL: &str = r#"
+    {
+      "metadata": { "title": "Scenario subset", "minimum_version": "0.1" },
+      "scenarios": { "groups": [{ "name": "replicate", "size": 3, "subset": { "type": "Indices", "indices": [1, 2] } }] },
+      "time": { "start": "2015-01-01", "end": "2015-01-02", "timestep": { "type": "Days", "days": 1 } },
+      "network": {
+        "nodes": [
+          { "meta": { "name": "supply" }, "type": "Input", "max_flow": { "type": "Literal", "value": 15 } },
+          { "meta": { "name": "demand" }, "type": "Output", "max_flow": { "type": "Literal", "value": 10 } }
+        ],
+        "edges": [{ "from_node": "supply", "to_node": "demand" }],
+        "metric_sets": [{ "meta": { "name": "nodes" }, "metrics": [{ "type": "Node", "name": "demand" }] }],
+        "outputs": [
+          { "meta": { "name": "arrow-output" }, "type": "ArrowStream", "filename": "outputs.arrow", "metric_set": "nodes", "batch_size": 2 },
+          { "meta": { "name": "parquet-output" }, "type": "Parquet", "filename": "outputs.parquet", "metric_set": "nodes", "batch_size": 2 }
+        ]
+      }
+    }
+    "#;
+
+    /// The scenario metadata records each scenario's index in the schema as well as its index in
+    /// the simulation, which differ when a subset of a group is run.
+    #[test]
+    #[cfg(feature = "core")]
+    fn records_schema_indices_of_a_scenario_subset() {
+        use pywr_output_metadata::{SCENARIOS_KEY, ScenarioMetadata};
+
+        let schema = ModelSchema::from_str(SUBSET_MODEL).unwrap();
+        let output_directory = TempDir::new().unwrap();
+        let model = schema
+            .create_model_builder(&FileSystem, None, Some(output_directory.path()))
+            .unwrap()
+            .build()
+            .unwrap();
+        model.run(&ClpSolverSettings::default()).unwrap();
+
+        let check = |schema: &arrow::datatypes::Schema| {
+            let scenarios: Vec<ScenarioMetadata> = serde_json::from_str(&schema.metadata()[SCENARIOS_KEY]).unwrap();
+            let simulation: Vec<_> = scenarios.iter().map(|s| s.simulation_indices.clone()).collect();
+            assert_eq!(simulation, [[0], [1]]);
+            let schema_indices: Vec<_> = scenarios.iter().map(|s| s.schema_indices.clone()).collect();
+            assert_eq!(schema_indices, [Some(vec![1]), Some(vec![2])]);
+        };
+
+        let stream = StreamReader::try_new_buffered(
+            std::fs::File::open(output_directory.path().join("outputs.arrow")).unwrap(),
+            None,
+        )
+        .unwrap();
+        check(&stream.schema());
+        let builder = ParquetRecordBatchReaderBuilder::try_new(
+            std::fs::File::open(output_directory.path().join("outputs.parquet")).unwrap(),
+        )
+        .unwrap();
+        check(builder.schema());
+    }
 }
