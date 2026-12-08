@@ -406,6 +406,7 @@ fn test_all_attribute_filters_run_on_every_model() {
             metrics: None,
             core_nodes: None,
             aggregator: None,
+            scenarios: None,
             filters: MetricSetFilters {
                 all_nodes: Some(FilterAttributes::All),
                 all_virtual_nodes: Some(FilterAttributes::All),

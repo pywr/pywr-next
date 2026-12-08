@@ -58,7 +58,8 @@ impl SnapshotBuffer {
 pub struct SnapshotMeta {
     /// The metadata for the metric sets in the snapshot
     pub metric_set_meta: SnapshotMetricSetMeta,
-    /// Flattened list of scenarios in the snapshot, in the order they were added to the snapshot
+    /// Flattened list of the model's scenarios. Each metric set's data has only the scenarios it
+    /// saves (see [`SnapshotMetricSetMeta::scenarios`]).
     pub scenarios: Vec<ScenarioIndex>,
     pub time: TimeDomain,
 }
@@ -71,6 +72,8 @@ pub struct SnapshotMetricSetMeta {
     pub indices: HashMap<String, usize>,
     /// Mapping from metric set name to the list of metric names in the metric set
     pub contents: HashMap<String, Vec<SnapshotMetricSetItem>>,
+    /// Mapping from metric set name to the scenarios it saves, in the order of its data
+    pub scenarios: HashMap<String, Vec<ScenarioIndex>>,
 }
 
 #[derive(Debug, Clone)]
@@ -118,6 +121,7 @@ impl Recorder for SnapshotRecorder {
         let mut metric_set_names = Vec::new();
         let mut metric_set_indices = HashMap::new();
         let mut metric_set_contents = HashMap::new();
+        let mut metric_set_scenarios = HashMap::new();
 
         for (i, metric_set_idx) in self.metric_sets.iter().enumerate() {
             let metric_set = network
@@ -138,12 +142,17 @@ impl Recorder for SnapshotRecorder {
                 .collect::<Vec<_>>();
 
             metric_set_contents.insert(metric_set.name().to_string(), contents);
+            metric_set_scenarios.insert(
+                metric_set.name().to_string(),
+                metric_set.saved(domain.scenarios().indices()).cloned().collect(),
+            );
         }
 
         let metric_set_meta = SnapshotMetricSetMeta {
             names: metric_set_names,
             indices: metric_set_indices,
             contents: metric_set_contents,
+            scenarios: metric_set_scenarios,
         };
 
         // Store the metric set meta in the buffer

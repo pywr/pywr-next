@@ -2,9 +2,10 @@ use crate::metric::{MetricConsumerPhase, MetricF64, MetricF64Error, MetricF64Res
 use crate::network::{Network, ResolutionMaps};
 use crate::node::{CoreNodeAttribute, Node, UnresolvedNode};
 use crate::recorders::aggregator::{Aggregator, AggregatorState, PeriodValue};
-use crate::scenario::ScenarioIndex;
+use crate::scenario::{ScenarioFilter, ScenarioIndex, ScenarioSelectionError};
 use crate::state::State;
 use crate::timestep::Timestep;
+use log::warn;
 use pywr_output_metadata::MetricSource;
 use thiserror::Error;
 
@@ -99,12 +100,32 @@ pub enum MetricSetSaveError {
     AggregationStateMissing { name: String },
 }
 
-/// A set of metrics with an optional aggregator
+/// The items of `all`, one for each scenario of the domain in order, at `positions`; or all of
+/// them if `positions` is `None`.
+///
+/// # Panics
+///
+/// If a position is out of range of `all`.
+pub(crate) fn select_scenarios<'a, T>(
+    all: &'a [T],
+    positions: Option<&'a [usize]>,
+) -> impl Iterator<Item = &'a T> + 'a {
+    let (selected, every) = match positions {
+        Some(positions) => (Some(positions.iter().map(move |&position| &all[position])), None),
+        None => (None, Some(all.iter())),
+    };
+    selected.into_iter().flatten().chain(every.into_iter().flatten())
+}
+
+/// A set of metrics with an optional aggregator, saved for all or some of the scenarios.
 #[derive(Clone, Debug)]
 pub struct MetricSet {
     name: String,
     aggregator: Option<Aggregator>,
     metrics: Vec<OutputMetric>,
+    /// The positions in the scenario domain of the scenarios saved, in increasing order, or
+    /// `None` to save every scenario.
+    scenarios: Option<Vec<usize>>,
 }
 
 impl MetricSet {
@@ -114,6 +135,33 @@ impl MetricSet {
     }
     pub fn metrics(&self) -> &[OutputMetric] {
         &self.metrics
+    }
+
+    /// The positions in the scenario domain of the scenarios this metric set saves, in
+    /// increasing order, or `None` if it saves every scenario.
+    pub fn scenario_positions(&self) -> Option<&[usize]> {
+        self.scenarios.as_deref()
+    }
+
+    /// Whether this metric set saves values for the scenario.
+    pub fn saves_scenario(&self, scenario_index: &ScenarioIndex) -> bool {
+        self.scenarios
+            .as_ref()
+            .is_none_or(|positions| positions.binary_search(&scenario_index.simulation_id()).is_ok())
+    }
+
+    /// The number of scenarios this metric set saves, from a domain of `domain_len` scenarios.
+    pub fn saved_scenario_count(&self, domain_len: usize) -> usize {
+        self.scenarios.as_ref().map_or(domain_len, Vec::len)
+    }
+
+    /// The items of `all`, which has one item for each scenario of the domain in order, for the
+    /// scenarios this metric set saves.
+    ///
+    /// Use this with the scenario indices or the metric set states given to a recorder, so that
+    /// it outputs only the scenarios this metric set saves.
+    pub fn saved<'a, T>(&'a self, all: &'a [T]) -> impl Iterator<Item = &'a T> + 'a {
+        select_scenarios(all, self.scenario_positions())
     }
 
     /// Setup a new [`MetricSetState`] for this [`MetricSet`].
@@ -130,11 +178,16 @@ impl MetricSet {
     pub fn save(
         &self,
         timestep: &Timestep,
-        _scenario_index: &ScenarioIndex,
+        scenario_index: &ScenarioIndex,
         network: &Network,
         state: &State,
         internal_state: &mut MetricSetState,
     ) -> Result<(), MetricSetSaveError> {
+        // A scenario that is not saved has no values.
+        if !self.saves_scenario(scenario_index) {
+            return Ok(());
+        }
+
         // Combine all the values for metric across all of the scenarios
         let values: Vec<PeriodValue<f64>> = self
             .metrics
@@ -213,6 +266,8 @@ pub enum MetricSetBuilderError {
     },
     #[error("No nodes are named `{name}`.")]
     NodeFamilyNotFound { name: String },
+    #[error("Could not select the scenarios to save.")]
+    ScenarioSelection(#[from] ScenarioSelectionError),
 }
 
 /// What [`MetricSetBuilder::build`] does with a metric whose parameter does not calculate the
@@ -239,6 +294,7 @@ pub struct MetricSetBuilder {
     name: String,
     aggregator: Option<Aggregator>,
     entries: Vec<MetricSetEntry>,
+    scenarios: ScenarioFilter,
 }
 
 impl MetricSetBuilder {
@@ -247,6 +303,7 @@ impl MetricSetBuilder {
             name: name.to_string(),
             aggregator: None,
             entries: Vec::new(),
+            scenarios: ScenarioFilter::new(),
         }
     }
     pub fn name(&self) -> &str {
@@ -255,6 +312,15 @@ impl MetricSetBuilder {
 
     pub fn aggregator(&mut self, aggregator: Aggregator) -> &mut Self {
         self.aggregator = Some(aggregator);
+        self
+    }
+
+    /// Save only the scenarios that `filter` keeps (see [`crate::scenario::ScenarioDomain::select`]).
+    ///
+    /// The build fails if the filter does not fit the model's scenario domain, or keeps none of
+    /// its scenarios. Scenarios the filter selects that are not simulated are logged as a warning.
+    pub fn scenarios(&mut self, filter: ScenarioFilter) -> &mut Self {
+        self.scenarios = filter;
         self
     }
 
@@ -334,10 +400,24 @@ impl MetricSetBuilder {
             }
         }
 
+        let scenarios = if self.scenarios.is_empty() {
+            None
+        } else {
+            let selection = resolution_maps.domain.scenarios().select(&self.scenarios)?;
+            for (group, indices) in selection.unsimulated() {
+                warn!(
+                    "Metric set `{}` selects scenarios {indices:?} of scenario group `{group}`, which are not simulated.",
+                    self.name
+                );
+            }
+            Some(selection.into_positions())
+        };
+
         let ms = MetricSet {
             name: self.name,
             aggregator: self.aggregator,
             metrics,
+            scenarios,
         };
 
         Ok(ms)
