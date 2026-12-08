@@ -1186,6 +1186,8 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -2045,6 +2047,7 @@ dependencies = [
 name = "pywr-project"
 version = "2.0.0-rc4"
 dependencies = [
+ "indexmap",
  "pywr-output-metadata",
  "pywr-schema",
  "relative-path",
@@ -2420,6 +2423,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e"
 dependencies = [
  "dyn-clone",
+ "indexmap",
  "jiff 0.2.46",
  "ref-cast",
  "schemars_derive",

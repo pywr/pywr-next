@@ -7,6 +7,7 @@ use crate::layout::{
     NetworkFileLayout, NetworkSetLayout, ProjectLayout, ProjectLocation, SubNetworkLayout, unique_paths,
 };
 use crate::manifest::{DefinitionOverrides, DependencyPolicy, ResolveOptions};
+use indexmap::IndexMap;
 use pywr_schema::meta::ProvenanceSource;
 use pywr_schema::model::{MultiNetworkTransfer, ScenarioDomain, TimeDomain};
 use relative_path::{RelativePath, RelativePathBuf};
@@ -2686,7 +2687,7 @@ pub struct DefinitionSelection {
     /// Optional metadata for each selected file.
     /// The keys are the filenames, and the values are the metadata for that file.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub file_meta: Option<HashMap<String, DefinitionSelectionFileMeta>>,
+    pub file_meta: Option<IndexMap<String, DefinitionSelectionFileMeta>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -3218,7 +3219,7 @@ mod test {
     }
 
     fn with_offset(mut selection: DefinitionSelection, file: &str) -> DefinitionSelection {
-        selection.file_meta = Some(HashMap::from([(
+        selection.file_meta = Some(IndexMap::from([(
             file.to_string(),
             DefinitionSelectionFileMeta {
                 position_offset: Some(DefinitionSelectionPositionOffset {
@@ -4219,6 +4220,70 @@ mod test {
                 r#"{ "format": "v1", "base_model": "base.json", "definitions": [] }"#
             )
             .is_err()
+        );
+    }
+
+    /// A manifest whose `file_meta` keys are not in alphabetical order, so that sorting or
+    /// hashing them would change the saved text.
+    const UNSORTED_FILE_META: &str = r#"{
+        "format": "v1",
+        "network_sets": [{ "name": "nets" }],
+        "networks": [{
+            "name": "net",
+            "include": [{
+                "set": "nets",
+                "include_all": true,
+                "file_meta": {
+                    "c.json": { "position_offset": { "schematic": [1.0, 2.0] } },
+                    "a.json": { "position_offset": { "schematic": [3.0, 4.0] } },
+                    "b.json": {}
+                }
+            }]
+        }]
+    }"#;
+
+    fn file_meta_keys(manifest: &super::super::ProjectManifest) -> Vec<String> {
+        let super::super::ProjectManifest::V1(manifest) = manifest;
+        manifest.networks[0].include[0]
+            .file_meta
+            .as_ref()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn file_meta_keeps_its_order_when_saved() {
+        let manifest: super::super::ProjectManifest = serde_json::from_str(UNSORTED_FILE_META).unwrap();
+        assert_eq!(file_meta_keys(&manifest), ["c.json", "a.json", "b.json"]);
+
+        let saved = serde_json::to_string_pretty(&manifest).unwrap();
+        let positions = ["c.json", "a.json", "b.json"].map(|key| saved.find(&format!("\"{key}\"")).unwrap());
+        assert!(positions.is_sorted(), "file_meta keys were reordered:\n{saved}");
+    }
+
+    #[test]
+    fn saving_a_manifest_twice_gives_the_same_text() {
+        let first = serde_json::to_string_pretty(
+            &serde_json::from_str::<super::super::ProjectManifest>(UNSORTED_FILE_META).unwrap(),
+        )
+        .unwrap();
+        let second =
+            serde_json::to_string_pretty(&serde_json::from_str::<super::super::ProjectManifest>(&first).unwrap())
+                .unwrap();
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn file_meta_schema_is_an_object_of_file_metadata() {
+        let schema = schemars::schema_for!(super::super::ProjectManifest);
+        let schema = serde_json::to_value(&schema).unwrap();
+        let file_meta = &schema["$defs"]["DefinitionSelection"]["properties"]["file_meta"];
+        assert_eq!(file_meta["type"], serde_json::json!(["object", "null"]), "{file_meta}");
+        assert_eq!(
+            file_meta["additionalProperties"]["$ref"], "#/$defs/DefinitionSelectionFileMeta",
+            "{file_meta}"
         );
     }
 
