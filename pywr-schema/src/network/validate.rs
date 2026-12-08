@@ -800,8 +800,8 @@ mod tests {
                         "meta": { "name": "split" },
                         "type": "RiverSplitWithGauge",
                         "splits": [
-                            { "factor": { "type": "Literal", "value": 0.5 } },
-                            { "factor": { "type": "Literal", "value": 0.5 }, "slot_name": "to-supply" }
+                            { "factor": { "type": "Literal", "value": 0.25 } },
+                            { "factor": { "type": "Literal", "value": 0.25 }, "slot_name": "to-supply" }
                         ]
                     },
                     { "meta": { "name": "river" }, "type": "Link" },

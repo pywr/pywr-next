@@ -1,9 +1,10 @@
 graph LR
     subgraph ThisNode["RiverSplitWithGauge"]
 
-        subgraph AG0["Aggregated node 0"]
+        subgraph AG0["Aggregated node"]
             L_bypass("[name].bypass")
             L_split_0("[name].split-0")
+            L_split_i("[name].split-i")
         end
 
 
@@ -18,7 +19,7 @@ graph LR
         s_in --> L_split_0 --> s_out
         L_split_0 --> s_out_0
 
-        s_in -.-> L_split_i("[name].split-i") -.-> s_out
+        s_in -.-> L_split_i -.-> s_out
         L_split_i -.->s_out_i
     end
 

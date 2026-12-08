@@ -1339,6 +1339,12 @@ mod tests {
                 json!({ "splits": [{ "factor": x(0.0) }, { "factor": x(1.0) }, { "factor": x(0.5) }] }),
                 vec![SplitFactorOutOfRange { split: 0 }, SplitFactorOutOfRange { split: 1 }],
             ),
+            // The river takes the rest, so the literal factors must leave it a share.
+            (
+                NodeType::RiverSplitWithGauge,
+                json!({ "splits": [{ "factor": x(0.5) }, { "factor": not_literal.clone() }, { "factor": x(0.5) }] }),
+                vec![SplitFactorsSumToOneOrMore],
+            ),
             (
                 NodeType::RiverSplitWithGauge,
                 json!({ "splits": [{ "factor": x(0.5), "slot_name": "a" }, { "factor": x(0.25), "slot_name": "a" }] }),

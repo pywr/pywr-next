@@ -1,0 +1,130 @@
+{
+  "metadata": {
+    "title": "An example of using RiverSplitWithGauge",
+    "description": "A river split with two proportions above an MRF taken off. Each split takes its factor of the flow above the MRF.",
+    "minimum_version": "0.1"
+  },
+  "time": {
+    "start": "2015-01-01",
+    "end": "2015-01-03",
+    "timestep": {
+      "type": "Days",
+      "days": 1
+    }
+  },
+  "network": {
+    "nodes": [
+      {
+        "meta": {
+          "name": "catchment1"
+        },
+        "type": "Catchment",
+        "flow": {
+          "type": "Literal",
+          "value": 100.0
+        }
+      },
+      {
+        "meta": {
+          "name": "gauge1"
+        },
+        "type": "RiverSplitWithGauge",
+        "mrf": {
+          "type": "Literal",
+          "value": 20.0
+        },
+        "mrf_cost": {
+          "type": "Literal",
+          "value": -20
+        },
+        "splits": [
+          {
+            "factor": {
+              "type": "Literal",
+              "value": 0.25
+            },
+            "slot_name": "abstraction1"
+          },
+          {
+            "factor": {
+              "type": "Literal",
+              "value": 0.25
+            },
+            "slot_name": "abstraction2"
+          }
+        ]
+      },
+      {
+        "meta": {
+          "name": "term1"
+        },
+        "type": "Output"
+      },
+      {
+        "meta": {
+          "name": "demand1"
+        },
+        "type": "Output",
+        "cost": {
+          "type": "Literal",
+          "value": -10
+        }
+      },
+      {
+        "meta": {
+          "name": "demand2"
+        },
+        "type": "Output",
+        "cost": {
+          "type": "Literal",
+          "value": -10
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from_node": "catchment1",
+        "to_node": "gauge1"
+      },
+      {
+        "from_node": "gauge1",
+        "to_node": "term1"
+      },
+      {
+        "from_node": "gauge1",
+        "from_slot": {
+          "type": "User",
+          "name": "abstraction1"
+        },
+        "to_node": "demand1"
+      },
+      {
+        "from_node": "gauge1",
+        "from_slot": {
+          "type": "User",
+          "name": "abstraction2"
+        },
+        "to_node": "demand2"
+      }
+    ],
+    "metric_sets": [
+      {
+        "meta": {"name": "nodes"},
+        "filters": {
+          "all_nodes": "Default"
+        }
+      }
+    ],
+    "outputs": [
+      {
+        "meta": {"name": "node-outputs"},
+        "type": "CSV",
+        "format": "Long",
+        "filename": "river_split_with_gauge3-expected.csv",
+        "metric_set": [
+          "nodes"
+        ]
+      }
+    ]
+  }
+}

@@ -383,6 +383,8 @@ pub enum NodeProblem {
     ControlCurveDecreases { step: usize },
     #[error("The `factor` of the split at index {split} must be between 0 and 1, both excluded.")]
     SplitFactorOutOfRange { split: usize },
+    #[error("The splits' factors sum to 1 or more, but must sum to less than 1 to leave the river a share.")]
+    SplitFactorsSumToOneOrMore,
     #[error("The slot name `{slot}` is used by {count} splits, but each must be unique.")]
     DuplicateSlotName { slot: String, count: usize },
     #[error("A `Gross` `loss_factor` must be from 0 up to 1, 1 excluded.")]
