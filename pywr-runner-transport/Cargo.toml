@@ -18,4 +18,4 @@ thiserror = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 # Used to interrupt a blocking named-pipe read when a reader is dropped; the same version
 # `interprocess` already depends on.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_IO"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_IO"] }
