@@ -121,6 +121,11 @@ impl From<MonthlyInterpDay> for pywr_core::parameters::MonthlyInterpDay {
     }
 }
 
+/// A parameter that repeats a profile of twelve values every year, one for each month.
+///
+/// The first value applies in January and the last in December. By default, the value is constant
+/// through each month. Set `interp_day` to interpolate linearly between months instead: with
+/// `"First"` each month's value applies on its first day, and with `"Last"` on its last day.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
@@ -197,6 +202,14 @@ impl TryFromV1<MonthlyProfileParameterV1> for MonthlyProfileParameter {
     }
 }
 
+/// A parameter that falls at a constant rate through the year, from 1 on a reset date, for use as a control curve.
+///
+/// On the reset date, set by `reset_day` and `reset_month` (1st of January by default),
+/// the value is 1. It then falls by the same amount each day until the next reset date, when it
+/// returns to 1. With `residual_days` unset the value has fallen to 0 by the end of the year.
+/// Setting it to a number of days leaves that many days' share of the year in place, so the value
+/// ends the year at `residual_days` divided by the days in the year. A licence that should be
+/// used evenly through the year is a typical use.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]

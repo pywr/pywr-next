@@ -30,6 +30,15 @@ fn check_value_count(required: usize, found: usize) -> Result<(), Vec<ParameterP
     }
 }
 
+/// A parameter which varies with a reservoir's storage, the output is interpolated between values set at its control curves.
+///
+/// The control curves are ordered from the top of the storage down, and `values` gives one value
+/// at each edge of each zone: the first at full storage (1.0), one at each control curve, and the
+/// last at empty storage (0.0), so there are two more values than curves. Each time-step the
+/// value is interpolated linearly between the two values either side of the current
+/// `storage_metric`, which should therefore be a proportional volume.
+///
+/// See also `ControlCurveParameter`, which returns one value per zone without interpolation.
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct ControlCurveInterpolatedParameter {
@@ -166,6 +175,13 @@ impl TryFromV1<ControlCurveInterpolatedParameterV1> for ControlCurveInterpolated
     }
 }
 
+/// A parameter that returns an index value according to current volume defined by its control curves.
+///
+/// The control curves are ordered from the top of the storage down, and each time-step the
+/// current value of `storage_metric`, usually a proportional volume, is compared against them.
+/// The result is 0 when the storage is at or above the first curve, 1 when it is below the first
+/// but at or above the second, and so on, up to the number of curves when it is below them all. The
+/// index can then choose a value in another parameter such as an `IndexedArrayParameter`.
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct ControlCurveIndexParameter {
@@ -300,6 +316,15 @@ impl TryFromV1<ControlCurveParameterV1> for ControlCurveIndexParameter {
     }
 }
 
+/// A parameter that returns a different value in each storage zone of a reservoir, as defined by its control curves.
+///
+/// The control curves are ordered from the top of the storage down, and `values` gives one value
+/// per zone, so there is one more value than there are curves. Each time-step the current
+/// `storage_metric`, usually a proportional volume, is compared against the curves: the first
+/// value applies when the storage is at or above the first curve, the second when it is below
+/// the first but at or above the second, and so on, with the last value below every curve.
+///
+/// See also `ControlCurveInterpolatedParameter`, which interpolates between values instead.
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct ControlCurveParameter {
@@ -408,6 +433,15 @@ impl TryFromV1<ControlCurveParameterV1> for ControlCurveParameter {
     }
 }
 
+/// A parameter which varies with a reservoir's storage, the output is interpolated within each zone (defined by the control curves) and between each pair of values.
+
+/// The control curves are ordered from the top of the storage down, and `values` gives one pair
+/// per zone, so there is one more pair than there are curves. Each pair is the value at the top
+/// of the zone and the value at its bottom. The top of the first zone is `maximum` and the bottom
+/// of the last zone is `minimum`, which default to 1.0 and 0.0, the bounds of a proportional
+/// volume. Each time-step the value is interpolated linearly within the zone that holds the
+/// current `storage_metric`. Unlike `ControlCurveInterpolatedParameter`, the value can jump at a
+/// control curve, because the zones either side of it need not share a value there.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]

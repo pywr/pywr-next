@@ -27,7 +27,7 @@ use std::collections::HashMap;
 ///
 /// See also [`AggregatedIndexParameter`] for aggregation of integer values.
 ///
-/// # JSON Examples
+/// # Examples
 ///
 /// The example below shows the definition of an [`AggregatedParameter`] that sums the values
 /// from a variety of sources:
@@ -115,6 +115,15 @@ impl TryFromV1<AggregatedParameterV1> for AggregatedParameter {
     }
 }
 
+/// A parameter that combines several index values into one, such as their sum or the maximum or minimum.
+///
+/// Each time-step the current values of `metrics` are combined using `agg_func`: their sum,
+/// product, minimum or maximum; `"Any"`, which is 1 if any value is non-zero and otherwise 0;
+/// `"All"`, which is 1 if every value is non-zero and otherwise 0; or a Python function. The
+/// result is an index, a whole number, so it can choose a value in another parameter such as an
+/// `IndexedArrayParameter`.
+///
+/// See also `AggregatedParameter`, which combines decimal values.
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct AggregatedIndexParameter {

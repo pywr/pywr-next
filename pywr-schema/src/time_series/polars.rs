@@ -6,6 +6,13 @@ use schemars::JsonSchema;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+/// A time series read from a CSV, Parquet or JSON file using the Polars library.
+///
+/// The file's extension, `.csv`, `.parquet` or `.json`, says how it is read. Each column other
+/// than the dates is a series that the model can refer to, and `time_col` names the column that
+/// holds the dates. Options in `kwargs` are passed on to the Polars function that reads the file;
+/// for a CSV file, dates are parsed unless `kwargs` says otherwise. Reading the file needs Pywr
+/// built with Python support, and the Polars package installed.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema)]
 #[serde(deny_unknown_fields)]

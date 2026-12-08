@@ -15,6 +15,13 @@ use pywr_schema_macros::{PywrVisitAll, skip_serializing_none};
 use pywr_v1_schema::parameters::Polynomial1DParameter as Polynomial1DParameterV1;
 use schemars::JsonSchema;
 
+/// A parameter that applies a polynomial to another value, such as a reservoir's volume.
+///
+/// Each time-step the current value of `metric` is first scaled and offset, as
+/// x = value × `scale` + `offset`, with `scale` defaulting to 1 and `offset` to 0. The
+/// parameter then returns c<sub>0</sub> + c<sub>1</sub>x + c<sub>2</sub>x<sup>2</sup> + …, where
+/// c<sub>0</sub>, c<sub>1</sub>, c<sub>2</sub> and so on are the entries of `coefficients` in
+/// order: the first is the constant term, and each later one multiplies the next power of x.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]

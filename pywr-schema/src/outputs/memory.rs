@@ -188,6 +188,14 @@ impl From<MemoryAggregationOrder> for pywr_core::recorders::AggregationOrder {
     }
 }
 
+/// Keep the values of one metric set in memory, to be summarised as one value or a few once the model has run.
+///
+/// Nothing is written to a file. When the run ends, the values of the metrics in `metric_set` are
+/// combined as `aggregation` sets out: over the metrics, over time and over the scenarios. `order`
+/// says whether the metrics or time are combined first, and the scenarios are always combined
+/// last. The result is read from the model's results after the run, for example from Python, so
+/// this output suits a summary such as the total deficit, or a value for an optimisation to
+/// improve.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitPaths)]
 #[serde(deny_unknown_fields)]

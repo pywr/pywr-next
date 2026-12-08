@@ -291,6 +291,17 @@ impl TryFromV1<ConstantScenarioParameterV1> for ConstantScenarioParameter {
     }
 }
 
+/// A parameter that takes the maximum of another Parameter and a constant value (threshold).
+///
+/// Each time-step it returns the current value of `parameter`, or `threshold` if that is larger.
+/// The threshold defaults to 0, so by default the parameter stops a value going negative.
+/// 
+/// # Arguments
+///
+/// * `parameter` - The parameter to compare with the float.
+/// * `threshold` - The threshold value to compare with the given parameter.
+///
+/// See also `MinParameter`.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
@@ -503,6 +514,11 @@ impl TryFromV1<MinParameterV1> for MinParameter {
     }
 }
 
+/// A parameter that returns another value with its sign reversed.
+///
+/// Each time-step it returns the current value of `parameter` multiplied by -1.
+///
+/// See also `NegativeMaxParameter` and `NegativeMinParameter`, which also apply a threshold.
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct NegativeParameter {

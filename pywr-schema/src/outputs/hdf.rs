@@ -10,6 +10,13 @@ use schemars::JsonSchema;
 use std::path::Path;
 use std::path::PathBuf;
 
+/// Output every value of one metric set, for every time-step and scenario, to an HDF5 file.
+///
+/// The file holds one table of values for each metric in `metric_set`, found by the metric's name
+/// and then its attribute. Each table has a row for each time-step and a column for each scenario.
+/// The file also holds the dates of the time-steps, under `time`, and the scenario groups and
+/// scenarios that were run, under `scenarios`. A relative `filename` is found in the output
+/// directory the model is run with. This output needs Pywr built with HDF5 support.
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitPaths)]
 #[serde(deny_unknown_fields)]
 pub struct Hdf5Output {

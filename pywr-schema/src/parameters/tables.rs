@@ -21,6 +21,14 @@ use pywr_v1_schema::parameters::TablesArrayParameter as TablesArrayParameterV1;
 use schemars::JsonSchema;
 use std::path::PathBuf;
 
+/// A parameter that reads a time series of values, one per time-step, from an array in an HDF5 file.
+///
+/// The array is found in the file at `url`, in the group named by `where`, as the dataset named
+/// by `node`. Its rows are time-steps. If `scenario` names a scenario group, each column holds
+/// the values for one scenario in that group; otherwise only the first column is used. The
+/// `timestep_offset` shifts which row is read, for example to read the previous time-step's
+/// value; a row before the first or after the last reads the first or last row instead. This
+/// parameter needs Pywr built with HDF5 support.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitMetrics, PywrVisitPaths)]
 #[serde(deny_unknown_fields)]
