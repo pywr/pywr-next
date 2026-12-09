@@ -19,7 +19,10 @@ use schemars::JsonSchema;
 #[serde(deny_unknown_fields)]
 pub struct DiscountFactorParameter {
     pub meta: NamedMeta,
+    /// The discount rate per year, as a proportion, such as 0.035 for 3.5%.
     pub discount_rate: Metric,
+    /// The year whose discount factor is 1. Each later year is discounted once more by
+    /// `discount_rate`.
     pub base_year: i16,
 }
 

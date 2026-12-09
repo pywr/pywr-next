@@ -83,9 +83,15 @@ impl VisitReferences for CsvMetricSet {
 #[serde(deny_unknown_fields)]
 pub struct CsvOutput {
     pub meta: NamedMeta,
+    /// The file to write. A relative path is found in the output directory the model is run with.
     pub filename: PathBuf,
+    /// The layout of the file: `"Long"`, with a row for each value, or `"Wide"`, with a column
+    /// for each metric.
     pub format: CsvFormat,
+    /// The metric set to write, or for the `"Long"` format a list of metric sets.
     pub metric_set: CsvMetricSet,
+    /// The number of decimal places values are written with, in the `"Long"` format. Leave it
+    /// unset to write values in full.
     pub decimal_places: Option<u32>,
 }
 

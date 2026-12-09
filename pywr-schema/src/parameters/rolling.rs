@@ -26,10 +26,16 @@ use schemars::JsonSchema;
 #[serde(deny_unknown_fields)]
 pub struct RollingParameter {
     pub meta: NamedMeta,
+    /// The value whose past values are combined.
     pub metric: Metric,
+    /// The number of past time-steps' values of `metric` that are combined.
     pub window_size: u64,
+    /// The value returned until `min_values` values of `metric` have been recorded.
     pub initial_value: f64,
+    /// The number of values of `metric` needed before they are combined. Leave it unset for
+    /// `window_size`.
     pub min_values: Option<u64>,
+    /// How the past values are combined, such as `"Sum"`, `"Mean"`, `"Max"` or `"Min"`.
     pub agg_func: AggFunc,
 }
 
@@ -97,10 +103,16 @@ impl RollingParameter {
 #[serde(deny_unknown_fields)]
 pub struct RollingIndexParameter {
     pub meta: NamedMeta,
+    /// The index value whose past values are combined.
     pub metric: IndexMetric,
+    /// The number of past time-steps' values of `metric` that are combined.
     pub window_size: u64,
+    /// The index returned until `min_values` values of `metric` have been recorded.
     pub initial_value: u64,
+    /// The number of values of `metric` needed before they are combined. Leave it unset for
+    /// `window_size`.
     pub min_values: Option<u64>,
+    /// How the past values are combined, such as `"Sum"`, `"Max"`, `"Min"`, `"Any"` or `"All"`.
     pub agg_func: IndexAggFunc,
 }
 

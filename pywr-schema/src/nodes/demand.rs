@@ -60,7 +60,10 @@ pub struct DemandNode {
     pub parameters: Option<Vec<Parameter>>,
     /// The demand, which is the maximum flow to this node.
     pub max_flow: Metric,
+    /// The minimum flow to this node, which must be met. Leave it unset for a minimum of 0.
     pub min_flow: Option<Metric>,
+    /// The cost per unit of flow to this node. A negative cost encourages the demand to be met,
+    /// and the more negative it is, the higher its priority. Leave it unset for a cost of 0.
     pub cost: Option<Metric>,
 }
 

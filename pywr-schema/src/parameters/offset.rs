@@ -30,6 +30,8 @@ use schemars::JsonSchema;
 pub struct OffsetParameter {
     /// Meta-data.
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
     /// The offset value applied to the metric.
     ///

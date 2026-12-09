@@ -24,7 +24,11 @@ use schemars::JsonSchema;
 #[serde(deny_unknown_fields)]
 pub struct AsymmetricSwitchIndexParameter {
     pub meta: NamedMeta,
+    /// The condition that turns the switch on. The switch is on in any time-step where it is
+    /// non-zero.
     pub on_index_metric: IndexMetric,
+    /// The condition that keeps the switch on once it is on. The switch turns off when both this
+    /// and `on_index_metric` are zero.
     pub off_index_metric: IndexMetric,
 }
 

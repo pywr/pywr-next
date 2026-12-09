@@ -64,6 +64,7 @@ pub struct TurbineNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The cost per unit of flow through the turbine. Leave it unset for a cost of 0.
     pub cost: Option<Metric>,
     /// Hydropower production target. If set the node's max flow is limited to the flow
     /// calculated using the hydropower equation. If omitted no flow restriction is set.

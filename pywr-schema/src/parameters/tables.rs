@@ -34,12 +34,21 @@ use std::path::PathBuf;
 #[serde(deny_unknown_fields)]
 pub struct TablesArrayParameter {
     pub meta: NamedMeta,
+    /// The name of the array in the HDF5 file, within the group `where`.
     pub node: String,
+    /// The group in the HDF5 file that holds the array, such as `"/"`.
     #[serde(rename = "where")]
     pub wh: String,
+    /// The scenario group whose scenarios are the columns of the array. Leave it unset to read only
+    /// the first column.
     pub scenario: Option<String>,
+    /// A hash of the file, `"MD5"` or `"SHA256"`, checked when the model is loaded so a changed
+    /// file is noticed. Leave it unset for no check.
     pub checksum: Option<Checksum>,
+    /// The path to the HDF5 file.
     pub url: PathBuf,
+    /// The number of rows to shift the row read, such as -1 to read the previous time-step's
+    /// value. Leave it unset for 0.
     pub timestep_offset: Option<i32>,
 }
 

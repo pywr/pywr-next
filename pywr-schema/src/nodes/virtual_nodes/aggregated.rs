@@ -117,9 +117,15 @@ pub struct AggregatedNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The nodes whose flows are constrained together. Each can name the `component` whose flow
+    /// is used, or leave it unset for the node's default.
     pub nodes: Vec<NodeComponentReference>,
+    /// The maximum total flow through the `nodes`. Leave it unset for no limit.
     pub max_flow: Option<Metric>,
+    /// The minimum total flow through the `nodes`. Leave it unset for a minimum of 0.
     pub min_flow: Option<Metric>,
+    /// A relationship between the flows of the `nodes`: `"Proportion"`, `"Ratio"`,
+    /// `"Coefficients"` or `"Exclusive"`. Leave it unset for none.
     pub relationship: Option<Relationship>,
 }
 
@@ -353,6 +359,7 @@ pub struct AggregatedStorageNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The storage nodes whose volumes are added together.
     pub storage_nodes: Vec<NodeComponentReference>,
 }
 

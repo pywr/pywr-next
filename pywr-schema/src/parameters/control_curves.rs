@@ -43,9 +43,17 @@ fn check_value_count(required: usize, found: usize) -> Result<(), Vec<ParameterP
 #[serde(deny_unknown_fields)]
 pub struct ControlCurveInterpolatedParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
+    /// The control curves, ordered from the top of the storage down, usually as proportional
+    /// volumes.
     pub control_curves: Vec<Metric>,
+    /// The storage compared with the control curves, usually the proportional volume of a storage
+    /// node.
     pub storage_metric: Metric,
+    /// The values at the edges of the zones: the first at full storage, one at each control curve,
+    /// and the last at empty storage, so two more values than control curves.
     pub values: Vec<Metric>,
 }
 
@@ -186,8 +194,14 @@ impl TryFromV1<ControlCurveInterpolatedParameterV1> for ControlCurveInterpolated
 #[serde(deny_unknown_fields)]
 pub struct ControlCurveIndexParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
+    /// The control curves, ordered from the top of the storage down, usually as proportional
+    /// volumes.
     pub control_curves: Vec<Metric>,
+    /// The storage compared with the control curves, usually the proportional volume of a storage
+    /// node.
     pub storage_metric: Metric,
 }
 
@@ -329,9 +343,16 @@ impl TryFromV1<ControlCurveParameterV1> for ControlCurveIndexParameter {
 #[serde(deny_unknown_fields)]
 pub struct ControlCurveParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
+    /// The control curves, ordered from the top of the storage down, usually as proportional
+    /// volumes.
     pub control_curves: Vec<Metric>,
+    /// The storage compared with the control curves, usually the proportional volume of a storage
+    /// node.
     pub storage_metric: Metric,
+    /// One value for each zone, from the top zone down, so one more value than control curves.
     pub values: Vec<Metric>,
 }
 
@@ -447,11 +468,21 @@ impl TryFromV1<ControlCurveParameterV1> for ControlCurveParameter {
 #[serde(deny_unknown_fields)]
 pub struct ControlCurvePiecewiseInterpolatedParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
+    /// The control curves, ordered from the top of the storage down, usually as proportional
+    /// volumes.
     pub control_curves: Vec<Metric>,
+    /// The storage compared with the control curves, usually the proportional volume of a storage
+    /// node.
     pub storage_metric: Metric,
+    /// One pair of values for each zone, from the top zone down: the value at the top of the zone
+    /// and the value at its bottom. There is one more pair than control curves.
     pub values: Vec<[f64; 2]>,
+    /// The storage at the bottom of the lowest zone. Leave it unset for 0.0.
     pub minimum: Option<f64>,
+    /// The storage at the top of the highest zone. Leave it unset for 1.0.
     pub maximum: Option<f64>,
 }
 

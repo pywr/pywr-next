@@ -27,10 +27,19 @@ use schemars::JsonSchema;
 #[serde(deny_unknown_fields)]
 pub struct Polynomial1DParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
+    /// The value the polynomial is applied to, such as a reservoir's volume.
     pub metric: Metric,
+    /// The coefficients of the polynomial, from the constant term up: the first is the constant,
+    /// the second multiplies x, the third x<sup>2</sup>, and so on.
     pub coefficients: Vec<f64>,
+    /// The factor `metric` is multiplied by before the polynomial is applied. Leave it unset
+    /// for 1.0.
     pub scale: Option<f64>,
+    /// The amount added to `metric`, after `scale`, before the polynomial is applied. Leave it
+    /// unset for 0.0.
     pub offset: Option<f64>,
 }
 

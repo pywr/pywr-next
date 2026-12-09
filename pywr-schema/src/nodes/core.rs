@@ -71,8 +71,12 @@ pub struct InputNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The maximum flow into the model through the node. Leave it unset for no limit.
     pub max_flow: Option<Metric>,
+    /// The minimum flow into the model through the node. Leave it unset for a minimum of 0.
     pub min_flow: Option<Metric>,
+    /// The cost per unit of flow through the node. A negative cost encourages flow, and a
+    /// positive cost discourages it. Leave it unset for a cost of 0.
     pub cost: Option<Metric>,
 }
 
@@ -781,8 +785,13 @@ pub struct OutputNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The maximum flow out of the model through the node. Leave it unset for no limit.
     pub max_flow: Option<Metric>,
+    /// The minimum flow out of the model through the node. Leave it unset for a minimum of 0.
     pub min_flow: Option<Metric>,
+    /// The cost per unit of flow through the node. A negative cost encourages flow, as for a
+    /// demand that should be met, and a positive cost discourages it. Leave it unset for a cost
+    /// of 0.
     pub cost: Option<Metric>,
 }
 
@@ -1040,9 +1049,16 @@ pub struct StorageNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The maximum volume of the store. Leave it unset for no limit.
     pub max_volume: Option<Metric>,
+    /// The minimum volume of the store, below which it cannot be drawn down. Leave it unset for
+    /// a minimum of 0.
     pub min_volume: Option<Metric>,
+    /// The cost per unit of net increase in volume. A negative cost encourages the store to fill,
+    /// and a positive cost encourages it to empty. Leave it unset for a cost of 0.
     pub cost: Option<Metric>,
+    /// The volume at the start of the run, either `"Absolute"` as a volume or `"Proportional"` as
+    /// a proportion of `max_volume`.
     pub initial_volume: StorageInitialVolume,
 }
 
@@ -1239,7 +1255,9 @@ pub struct CatchmentNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The inflow from the catchment. The node always supplies exactly this flow.
     pub flow: Metric,
+    /// The cost per unit of flow from the catchment. Leave it unset for a cost of 0.
     pub cost: Option<Metric>,
 }
 

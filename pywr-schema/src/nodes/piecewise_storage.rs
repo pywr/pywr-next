@@ -67,10 +67,18 @@ pub struct PiecewiseStorageNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The total maximum volume of all the stores together.
     pub max_volume: Metric,
+    /// The total minimum volume of all the stores together. Leave it unset for a minimum of 0.
     pub min_volume: Option<Metric>,
+    /// The cost per unit of net increase in volume in the top store, the one above the last
+    /// step's control curve. Leave it unset for a cost of 0.
     pub cost: Option<Metric>,
+    /// The stores below the top one, from the bottom up. Each step's `control_curve` is the top of
+    /// its store as a proportion of `max_volume`, and its `cost` applies to that store.
     pub steps: Vec<PiecewiseStore>,
+    /// The total volume at the start of the run, either `"Absolute"` as a volume or
+    /// `"Proportional"` as a proportion of `max_volume`. It fills the stores from the bottom up.
     pub initial_volume: StorageInitialVolume,
 }
 

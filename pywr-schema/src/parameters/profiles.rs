@@ -43,6 +43,8 @@ fn check_profile_length(values: &ConstantFloatVec, allowed: &'static [usize]) ->
 #[serde(deny_unknown_fields)]
 pub struct DailyProfileParameter {
     pub meta: NamedMeta,
+    /// One value for each day of the year, 366 in all, from the 1st of January. With 365 values,
+    /// the 29th of February takes the value of the 28th.
     pub values: ConstantFloatVec,
 }
 
@@ -131,7 +133,11 @@ impl From<MonthlyInterpDay> for pywr_core::parameters::MonthlyInterpDay {
 #[serde(deny_unknown_fields)]
 pub struct MonthlyProfileParameter {
     pub meta: NamedMeta,
+    /// Twelve values, one for each month from January to December.
     pub values: ConstantFloatVec,
+    /// Whether to interpolate linearly between months: `"First"` if each value applies on the first
+    /// day of its month, or `"Last"` if on the last day. Leave it unset for a value that is
+    /// constant through each month.
     pub interp_day: Option<MonthlyInterpDay>,
 }
 
@@ -215,8 +221,14 @@ impl TryFromV1<MonthlyProfileParameterV1> for MonthlyProfileParameter {
 #[serde(deny_unknown_fields)]
 pub struct UniformDrawdownProfileParameter {
     pub meta: NamedMeta,
+    /// The day of the month on which the value returns to 1. Leave it unset for the 1st.
     pub reset_day: Option<ConstantValue<u64>>,
+    /// The month, from 1 for January to 12 for December, in which the value returns to 1. Leave it
+    /// unset for January.
     pub reset_month: Option<ConstantValue<u64>>,
+    /// The number of days' share of the year left at the end of the year, so the value ends the
+    /// year at `residual_days` divided by the days in the year. Leave it unset for 0, so the value
+    /// falls to 0.
     pub residual_days: Option<ConstantValue<u64>>,
 }
 
@@ -636,16 +648,6 @@ impl From<WeeklyInterpDay> for pywr_core::parameters::WeeklyInterpDay {
 
 /// A parameter to handle a weekly profile of 52 or 53 weeks.
 ///
-/// # Arguments
-///
-/// * `values` - The weekly values; this can be an array of 52 or 53 values. With 52 items,
-///   the value for the 53<sup>rd</sup> week (day 364 - 29<sup>th</sup> Dec or 30<sup>th</sup>
-///   Dec for a leap year) is copied from week 52<sup>nd</sup>.
-/// * `interp_day` - This is an optional field to control the parameter interpolation. When this
-///   is not provided, the profile is piecewise. When this equals "First" or "Last", the values
-///   are linearly interpolated in each week and the string specifies whether the given values are
-///   the first or last day of the week. See the examples below for more information.
-///
 /// ## Interpolation notes
 /// When the profile is interpolated, the following assumptions are made for a 52-week profile due to the missing
 /// values on the 53<sup>rd</sup> week:
@@ -700,7 +702,13 @@ impl From<WeeklyInterpDay> for pywr_core::parameters::WeeklyInterpDay {
 #[serde(deny_unknown_fields)]
 pub struct WeeklyProfileParameter {
     pub meta: NamedMeta,
+    /// The weekly values, 52 or 53 of them. With 52, the 53<sup>rd</sup> week (from day 364, the
+    /// 29<sup>th</sup> of December, or the 30<sup>th</sup> in a leap year) takes the value of the
+    /// 52<sup>nd</sup>.
     pub values: ConstantFloatVec,
+    /// Whether to interpolate linearly within each week: `"First"` if each value applies on the
+    /// first day of its week, or `"Last"` if on the last day. Leave it unset for a value that is
+    /// constant through each week.
     pub interp_day: Option<WeeklyInterpDay>,
 }
 
@@ -775,6 +783,7 @@ impl TryFromV1<WeeklyProfileParameterV1> for WeeklyProfileParameter {
 #[serde(deny_unknown_fields)]
 pub struct DirunalProfileParameter {
     pub meta: NamedMeta,
+    /// Twenty-four values, one for each hour of the day from midnight.
     pub values: ConstantFloatVec,
 }
 

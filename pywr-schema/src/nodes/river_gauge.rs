@@ -50,8 +50,13 @@ pub struct RiverGaugeNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The minimum residual flow, the flow that `mrf_cost` applies to. Flow above it takes the
+    /// bypass route. Leave it unset for no limit on the MRF route.
     pub mrf: Option<Metric>,
+    /// The cost per unit of flow up to `mrf`. A negative cost encourages the MRF to stay in the
+    /// river. Leave it unset for a cost of 0.
     pub mrf_cost: Option<Metric>,
+    /// The cost per unit of flow above `mrf`. Leave it unset for a cost of 0.
     pub bypass_cost: Option<Metric>,
 }
 

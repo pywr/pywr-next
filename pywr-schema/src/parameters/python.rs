@@ -121,6 +121,8 @@ pub enum PythonReturnType {
 #[serde(deny_unknown_fields)]
 pub struct PythonParameter {
     pub meta: NamedMeta,
+    /// Where the Python code comes from: a `"Module"` to import by name, or a `"Path"` to a Python
+    /// file.
     pub source: PythonSource,
     /// The type of Python object from the module to use. This is either a class or a function.
     pub object: PythonObject,

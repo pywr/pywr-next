@@ -36,10 +36,16 @@ use schemars::JsonSchema;
 #[serde(deny_unknown_fields)]
 pub struct DifferenceParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
+    /// The value to subtract from.
     pub a: Metric,
+    /// The value subtracted from `a`.
     pub b: Metric,
+    /// The lowest value the parameter returns. Leave it unset for no lower limit.
     pub min: Option<Metric>,
+    /// The highest value the parameter returns. Leave it unset for no upper limit.
     pub max: Option<Metric>,
 }
 

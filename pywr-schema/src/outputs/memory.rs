@@ -201,8 +201,14 @@ impl From<MemoryAggregationOrder> for pywr_core::recorders::AggregationOrder {
 #[serde(deny_unknown_fields)]
 pub struct MemoryOutput {
     pub meta: NamedMeta,
+    /// The metric set whose values are kept.
     pub metric_set: String,
+    /// How the values are combined over the metrics, over time and over the scenarios. Each is
+    /// needed only where there is more than one value to combine.
     pub aggregation: Option<MemoryAggregation>,
+    /// Which are combined first: `"MetricTimeScenario"`, the metrics then time, or
+    /// `"TimeMetricScenario"`, time then the metrics. The scenarios are always combined last.
+    /// Leave it unset for `"MetricTimeScenario"`.
     pub order: Option<MemoryAggregationOrder>,
 }
 

@@ -272,6 +272,8 @@ impl TryFrom<NodeSlot> for ReservoirOutputNodeSlot {
 #[doc = include_str!("../../tests/reservoir_with_river1.json")]
 /// ```
 pub struct ReservoirNode {
+    /// The reservoir's storage, with the same fields as a `StorageNode`: `max_volume`,
+    /// `min_volume`, `cost` and `initial_volume`.
     #[serde(flatten)]
     pub storage: StorageNode,
     /// The capped compensation flow. Use `None` to omit the compensation link.

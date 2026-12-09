@@ -20,6 +20,8 @@ pub struct PythonTimeSeries {
     pub module: String,
     /// The name of the function to call within the Python module.
     pub function: String,
+    /// The name of the column that holds the dates and times. Leave it unset to use the first
+    /// column, if it holds dates.
     pub time_col: Option<String>,
     /// Path to the dataset. If this is a relative path, it will be resolved relative to the provided data path.
     pub path: PathBuf,

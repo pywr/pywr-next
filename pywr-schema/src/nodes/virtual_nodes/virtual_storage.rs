@@ -308,16 +308,34 @@ pub struct VirtualStorageNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The nodes whose flows draw down the storage. Each can name the `component` whose flow is
+    /// used, or leave it unset for the node's default.
     pub nodes: Vec<NodeComponentReference>,
+    /// One factor for each of the `nodes`, which multiplies its flow to give its drawdown of the
+    /// storage. Leave it unset for a factor of 1.0 for each node.
     pub factors: Option<Vec<f64>>,
+    /// The maximum volume of the storage. Leave it unset for no limit.
     pub max_volume: Option<Metric>,
+    /// The minimum volume of the storage, below which the `nodes` cannot draw it. Leave it unset
+    /// for a minimum of 0.
     pub min_volume: Option<Metric>,
+    /// A cost added to each of the `nodes`, for example to make a licence more expensive to use as
+    /// it runs low. It applies only with a `cost_aggregation`.
     pub cost: Option<Metric>,
     /// How each node combines `cost` with its own cost. The cost is ignored without it.
     pub cost_aggregation: Option<VirtualStorageCostAggregation>,
+    /// The volume at the start of the run, either `"Absolute"` as a volume or `"Proportional"` as
+    /// a proportion of `max_volume`.
     pub initial_volume: StorageInitialVolume,
+    /// When the volume is reset: `"Never"`, `"Annual"` on a day and month, `"Monthly"` every
+    /// number of months, or `"Seasonal"` between a start and an end date. Leave it unset to never
+    /// reset.
     pub reset: Option<VirtualStorageReset>,
+    /// The volume a reset returns to: `"Initial"`, the `initial_volume`, or `"Max"`, the
+    /// `max_volume`. Leave it unset for `"Initial"`.
     pub reset_volume: Option<VirtualStorageResetVolume>,
+    /// A rolling window, in `"Days"` or `"Timesteps"`, after which the volume used is recovered,
+    /// as for a rolling licence. Leave it unset for no recovery.
     pub window: Option<RollingWindow>,
 }
 

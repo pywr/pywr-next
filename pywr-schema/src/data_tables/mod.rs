@@ -175,10 +175,17 @@ pub enum CsvDataTableLookup {
 #[serde(deny_unknown_fields)]
 pub struct CsvDataTable {
     pub meta: NamedMeta,
+    /// What each entry of the table holds: `"Scalar"` for a single value, or `"Array"` for a list
+    /// of values.
     #[serde(rename = "type")]
     pub ty: DataTableValueType,
+    /// How an entry is found: `"Row"` by the labels in the first `cols` columns, `"Col"` by the
+    /// labels in the first `rows` header rows, or `"Both"` by row and column labels together.
     pub lookup: CsvDataTableLookup,
+    /// The path to the CSV file.
     pub url: PathBuf,
+    /// A hash of the file, `"MD5"` or `"SHA256"`, checked when the model is loaded so a changed
+    /// file is noticed. Leave it unset for no check.
     pub checksum: Option<Checksum>,
 }
 

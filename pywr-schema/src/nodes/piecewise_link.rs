@@ -60,6 +60,8 @@ pub struct PiecewiseLinkNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The links that share the flow through the node, each with its own `max_flow`, `min_flow`
+    /// and `cost`. Giving later steps higher costs makes a cost that rises with the flow.
     pub steps: Vec<PiecewiseLinkStep>,
 }
 

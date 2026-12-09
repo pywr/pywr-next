@@ -141,9 +141,18 @@ pub struct LossLinkNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The loss, as a `"Gross"` factor, the proportion of the flow into the node that is lost, or
+    /// a `"Net"` factor, the loss as a proportion of the flow leaving the node. Leave it unset for
+    /// no loss.
     pub loss_factor: Option<LossFactor>,
+    /// The minimum net flow, the flow leaving the node after the loss. Leave it unset for a
+    /// minimum of 0.
     pub min_net_flow: Option<Metric>,
+    /// The maximum net flow, the flow leaving the node after the loss. Leave it unset for no
+    /// limit.
     pub max_net_flow: Option<Metric>,
+    /// The cost per unit of net flow, the flow leaving the node after the loss. Leave it unset for
+    /// a cost of 0.
     pub net_cost: Option<Metric>,
 }
 

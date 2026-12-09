@@ -97,8 +97,14 @@ pub struct RiverSplitWithGaugeNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The minimum residual flow, the flow that `mrf_cost` applies to. Flow above it is shared
+    /// between the river and the `splits`. Leave it unset for no limit on the MRF route.
     pub mrf: Option<Metric>,
+    /// The cost per unit of flow up to `mrf`. A negative cost encourages the MRF to stay in the
+    /// river. Leave it unset for a cost of 0.
     pub mrf_cost: Option<Metric>,
+    /// The splits of the flow above `mrf`. Each takes its `factor` of that flow, as a proportion,
+    /// and the rest stays in the river.
     pub splits: Vec<RiverSplit>,
 }
 

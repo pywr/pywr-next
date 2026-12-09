@@ -295,11 +295,6 @@ impl TryFromV1<ConstantScenarioParameterV1> for ConstantScenarioParameter {
 ///
 /// Each time-step it returns the current value of `parameter`, or `threshold` if that is larger.
 /// The threshold defaults to 0, so by default the parameter stops a value going negative.
-/// 
-/// # Arguments
-///
-/// * `parameter` - The parameter to compare with the float.
-/// * `threshold` - The threshold value to compare with the given parameter.
 ///
 /// See also `MinParameter`.
 #[skip_serializing_none]
@@ -307,8 +302,12 @@ impl TryFromV1<ConstantScenarioParameterV1> for ConstantScenarioParameter {
 #[serde(deny_unknown_fields)]
 pub struct MaxParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
+    /// The value to compare with `threshold`.
     pub parameter: Metric,
+    /// The lowest value the parameter returns. Leave it unset for 0.0.
     pub threshold: Option<f64>,
 }
 
@@ -365,11 +364,6 @@ impl TryFromV1<MaxParameterV1> for MaxParameter {
 
 /// This parameter divides one Parameter by another.
 ///
-/// # Arguments
-///
-/// * `numerator` - The parameter to use as the numerator (or dividend).
-/// * `denominator` - The parameter to use as the denominator (or divisor).
-///
 /// # Examples
 ///
 /// ```json
@@ -379,8 +373,12 @@ impl TryFromV1<MaxParameterV1> for MaxParameter {
 #[serde(deny_unknown_fields)]
 pub struct DivisionParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
+    /// The value to divide, the numerator (or dividend).
     pub numerator: Metric,
+    /// The value to divide by, the denominator (or divisor). It must not be zero.
     pub denominator: Metric,
 }
 
@@ -444,11 +442,6 @@ impl TryFromV1<DivisionParameterV1> for DivisionParameter {
 
 /// This parameter takes the minimum of another Parameter and a constant value (threshold).
 ///
-/// # Arguments
-///
-/// * `parameter` - The parameter to compare with the float.
-/// * `threshold` - The threshold value to compare with the given parameter.
-///
 /// # Examples
 ///
 /// ```json
@@ -459,8 +452,12 @@ impl TryFromV1<DivisionParameterV1> for DivisionParameter {
 #[serde(deny_unknown_fields)]
 pub struct MinParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
+    /// The value to compare with `threshold`.
     pub parameter: Metric,
+    /// The highest value the parameter returns. Leave it unset for 0.0.
     pub threshold: Option<f64>,
 }
 
@@ -523,7 +520,10 @@ impl TryFromV1<MinParameterV1> for MinParameter {
 #[serde(deny_unknown_fields)]
 pub struct NegativeParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
+    /// The value whose sign is reversed.
     pub parameter: Metric,
 }
 
@@ -574,11 +574,6 @@ impl TryFromV1<NegativeParameterV1> for NegativeParameter {
 
 /// This parameter takes the maximum of the negative of a metric and a constant value (threshold).
 ///
-/// # Arguments
-///
-/// * `metric` - The metric value to compare with the float.
-/// * `threshold` - The threshold value to compare against the given parameter. Default to 0.0.
-///
 /// # Examples
 ///
 /// ```json
@@ -591,8 +586,12 @@ impl TryFromV1<NegativeParameterV1> for NegativeParameter {
 #[serde(deny_unknown_fields)]
 pub struct NegativeMaxParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
+    /// The value whose sign is reversed before it is compared with `threshold`.
     pub metric: Metric,
+    /// The lowest value the parameter returns. Leave it unset for 0.0.
     pub threshold: Option<f64>,
 }
 
@@ -651,11 +650,6 @@ impl TryFromV1<NegativeMaxParameterV1> for NegativeMaxParameter {
 
 /// This parameter takes the minimum of the negative of a metric and a constant value (threshold).
 ///
-/// # Arguments
-///
-/// * `metric` - The metric value to compare with the float.
-/// * `threshold` - The threshold value to compare against the given parameter. Default to 0.0.
-///
 /// # Examples
 ///
 /// ```json
@@ -668,8 +662,12 @@ impl TryFromV1<NegativeMaxParameterV1> for NegativeMaxParameter {
 #[serde(deny_unknown_fields)]
 pub struct NegativeMinParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
+    /// The value whose sign is reversed before it is compared with `threshold`.
     pub metric: Metric,
+    /// The highest value the parameter returns. Leave it unset for 0.0.
     pub threshold: Option<f64>,
 }
 

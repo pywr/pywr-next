@@ -45,8 +45,12 @@ use std::collections::HashMap;
 #[serde(deny_unknown_fields)]
 pub struct AggregatedParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
+    /// How the values of `metrics` are combined, such as `"Sum"`, `"Mean"`, `"Max"` or `"Min"`.
     pub agg_func: AggFunc,
+    /// The values to combine.
     pub metrics: Vec<Metric>,
 }
 
@@ -128,8 +132,13 @@ impl TryFromV1<AggregatedParameterV1> for AggregatedParameter {
 #[serde(deny_unknown_fields)]
 pub struct AggregatedIndexParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
+    /// How the values of `metrics` are combined, such as `"Sum"`, `"Max"`, `"Min"`, `"Any"` or
+    /// `"All"`.
     pub agg_func: IndexAggFunc,
+    /// The index values to combine.
     pub metrics: Vec<IndexMetric>,
 }
 

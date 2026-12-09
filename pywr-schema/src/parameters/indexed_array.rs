@@ -24,9 +24,13 @@ use schemars::JsonSchema;
 #[serde(deny_unknown_fields)]
 pub struct IndexedArrayParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
+    /// The values to choose from. `index_metric` picks one, counting from 0.
     #[serde(alias = "params")]
     pub metrics: Vec<Metric>,
+    /// The index that picks an entry of `metrics`, such as a `ControlCurveIndexParameter`.
     pub index_metric: IndexMetric,
 }
 

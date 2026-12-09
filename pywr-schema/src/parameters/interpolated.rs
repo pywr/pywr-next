@@ -27,9 +27,14 @@ use schemars::JsonSchema;
 #[serde(deny_unknown_fields)]
 pub struct InterpolatedParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
+    /// The value to interpolate at, such as a reservoir's volume.
     pub x: Metric,
+    /// The x-coordinates of the data points, in increasing order.
     pub xp: Vec<Metric>,
+    /// The values at the data points, one for each entry of `xp`.
     pub fp: Vec<Metric>,
     /// If not given or true, raise an error if the x value is outside the range of the data points.
     pub error_on_bounds: Option<bool>,

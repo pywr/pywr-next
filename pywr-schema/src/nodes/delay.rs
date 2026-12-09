@@ -56,7 +56,11 @@ pub struct DelayNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The number of time-steps between flow entering the node and leaving it. It must be at
+    /// least 1.
     pub delay: ConstantValue<NonZeroU64>,
+    /// The flow leaving the node in the first `delay` time-steps, before any flow that entered
+    /// it has arrived.
     pub initial_value: ConstantValue<f64>,
 }
 

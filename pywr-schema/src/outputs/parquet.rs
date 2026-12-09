@@ -61,6 +61,7 @@ impl From<ParquetCompression> for parquet::basic::Compression {
 #[serde(deny_unknown_fields)]
 pub struct ParquetOutput {
     pub meta: NamedMeta,
+    /// The file to write. A relative path is found in the output directory the model is run with.
     pub filename: PathBuf,
     /// The metric set to write.
     pub metric_set: String,

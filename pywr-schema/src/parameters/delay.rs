@@ -18,8 +18,11 @@ pub const DEFAULT_DELAY: NonZeroU64 = NonZeroU64::new(1).unwrap();
 #[serde(deny_unknown_fields)]
 pub struct DelayParameter {
     pub meta: NamedMeta,
+    /// The value to delay.
     pub metric: Metric,
+    /// The number of time-steps to delay `metric` by. It must be at least 1.
     pub delay: NonZeroU64,
+    /// The value returned in the first `delay` time-steps, before any delayed value is available.
     pub initial_value: f64,
 }
 
@@ -50,8 +53,11 @@ impl DelayParameter {
 #[serde(deny_unknown_fields)]
 pub struct DelayIndexParameter {
     pub meta: NamedMeta,
+    /// The index value to delay.
     pub metric: IndexMetric,
+    /// The number of time-steps to delay `metric` by. It must be at least 1.
     pub delay: NonZeroU64,
+    /// The index returned in the first `delay` time-steps, before any delayed value is available.
     pub initial_value: u64,
 }
 
