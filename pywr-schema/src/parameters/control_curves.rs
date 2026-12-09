@@ -455,7 +455,7 @@ impl TryFromV1<ControlCurveParameterV1> for ControlCurveParameter {
 }
 
 /// A parameter which varies with a reservoir's storage, the output is interpolated within each zone (defined by the control curves) and between each pair of values.
-
+///
 /// The control curves are ordered from the top of the storage down, and `values` gives one pair
 /// per zone, so there is one more pair than there are curves. Each pair is the value at the top
 /// of the zone and the value at its bottom. The top of the first zone is `maximum` and the bottom
