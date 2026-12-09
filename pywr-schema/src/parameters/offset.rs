@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 
 /// A parameter that returns a fixed delta from another metric.
 ///
-/// # JSON Examples
+/// # Examples
 ///
 /// A simple example that returns 3.14 plus the value of the Parameter "my-other-parameter".
 /// ```json
@@ -23,7 +23,6 @@ use schemars::JsonSchema;
 /// ```json
 #[doc = include_str!("doc_examples/offset_variable.json")]
 /// ```
-///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]

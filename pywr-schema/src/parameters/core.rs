@@ -148,7 +148,7 @@ pub struct VariableSettings {
 ///
 /// This is the most basic type of parameter which represents a single constant value.
 ///
-/// # JSON Examples
+/// # Examples
 ///
 /// A simple example:
 /// ```json
@@ -159,7 +159,6 @@ pub struct VariableSettings {
 /// ```json
 #[doc = include_str!("doc_examples/constant_variable.json")]
 /// ```
-///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]

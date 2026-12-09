@@ -35,7 +35,8 @@ use schemars::JsonSchema;
 ///  - C<sub>E</sub> is a coefficient to convert the flow unit. Use the `flow_unit_conversion` parameter to convert `q`
 ///    from units of m<sup>3</sup> day<sup>-1</sup> to those used by the model.
 ///
-/// # JSON Examples
+/// # Examples
+///
 /// The example below shows the definition of a [`HydropowerTargetParameter`] in JSON.
 ///
 /// ```json

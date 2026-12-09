@@ -247,21 +247,8 @@ impl TryFrom<NodeSlot> for ReservoirOutputNodeSlot {
 /// D [\frac{L}{T}] * A [L^2] == Q [\frac{L^3}{T}]
 /// $$
 ///
+/// # Examples
 ///
-/// # Available attributes and components
-///
-/// The enums [`ReservoirNodeAttribute`] and [`ReservoirNodeComponent`] define the available
-/// attributes and components for this node.
-///
-/// The surface area is defined by [`Bathymetry`] and [`BathymetryType`]. The internal nodes are
-/// [`pywr_core::node::LinkNode`]s, [`pywr_core::node::InputNode`]s and
-/// [`pywr_core::node::OutputNode`]s, and the area is calculated with a
-/// [`pywr_core::parameters::InterpolatedParameter`] or a
-/// [`pywr_core::parameters::Polynomial1DParameter`]. The rainfall and evaporation heights and the
-/// leakage loss are [`Metric`]s.
-///
-///
-/// # JSON Examples
 /// ## Reservoir with output outflow
 ///
 ///
@@ -276,6 +263,18 @@ impl TryFrom<NodeSlot> for ReservoirOutputNodeSlot {
 /// ```json
 #[doc = include_str!("../../tests/reservoir_with_river1.json")]
 /// ```
+///
+/// # Rust API
+///
+/// The enums [`ReservoirNodeAttribute`] and [`ReservoirNodeComponent`] define the available
+/// attributes and components for this node.
+///
+/// The surface area is defined by [`Bathymetry`] and [`BathymetryType`]. The internal nodes are
+/// [`pywr_core::node::LinkNode`]s, [`pywr_core::node::InputNode`]s and
+/// [`pywr_core::node::OutputNode`]s, and the area is calculated with a
+/// [`pywr_core::parameters::InterpolatedParameter`] or a
+/// [`pywr_core::parameters::Polynomial1DParameter`]. The rainfall and evaporation heights and the
+/// leakage loss are [`Metric`]s.
 pub struct ReservoirNode {
     /// The reservoir's storage, with the same fields as a `StorageNode`: `max_volume`,
     /// `min_volume`, `cost` and `initial_volume`.

@@ -85,11 +85,10 @@ impl TryFrom<NodeSlot> for RiverSplitWithGaugeOutputNodeSlot {
 ///
 #[doc = mermaid!("doc_diagrams/river-split-with-gauge.mmd")]
 ///
-/// # Available attributes and components
+/// # Rust API
 ///
 /// The enums [`RiverSplitWithGaugeNodeAttribute`] and [`RiverSplitWithGaugeNodeComponent`] define the available
 /// attributes and components for this node.
-///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]

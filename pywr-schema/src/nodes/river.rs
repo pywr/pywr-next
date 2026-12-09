@@ -111,11 +111,10 @@ pub enum RoutingMethod {
 ///
 /// ## Muskingum routing
 ///
-/// # Available attributes and components
+/// # Rust API
 ///
 /// The enums [`RiverNodeAttribute`] and [`RiverNodeComponent`] define the available
 /// attributes and components for this node.
-///
 pub struct RiverNode {
     pub meta: NodeMeta,
     /// Optional local parameters.

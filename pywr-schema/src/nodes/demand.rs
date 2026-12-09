@@ -46,11 +46,10 @@ node_component_subset_enum! {
 /// the `Deficit` attribute. Flow can also be constrained by the optional `min_flow` metric,
 /// which defaults to 0.
 ///
-/// # Available attributes and components
+/// # Rust API
 ///
 /// The enums [`DemandNodeAttribute`] and [`DemandNodeComponent`] define the available
 /// attributes and components for this node.
-///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]

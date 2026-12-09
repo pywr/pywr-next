@@ -44,11 +44,10 @@ node_component_subset_enum! {
 ///
 #[doc = mermaid!("doc_diagrams/delay.mmd")]
 ///
-/// # Available attributes and components
+/// # Rust API
 ///
 /// The enums [`DelayNodeAttribute`] and [`DelayNodeComponent`] define the available
 /// attributes and components for this node.
-///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]

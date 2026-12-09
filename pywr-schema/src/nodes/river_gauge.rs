@@ -38,11 +38,10 @@ node_component_subset_enum! {
 ///
 #[doc = mermaid!("doc_diagrams/river-gauge.mmd")]
 ///
-/// # Available attributes and components
+/// # Rust API
 ///
 /// The enums [`RiverGaugeNodeAttribute`] and [`RiverGaugeNodeComponent`] define the available
 /// attributes and components for this node.
-///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]

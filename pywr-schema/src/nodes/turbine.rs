@@ -52,11 +52,10 @@ node_component_subset_enum! {
 /// This turbine node can be used to set a flow constraint based on a hydropower production target.
 /// The turbine elevation, minimum head and efficiency can also be configured.
 ///
-/// # Available attributes and components
+/// # Rust API
 ///
 /// The enums [`TurbineNodeAttribute`] and [`TurbineNodeComponent`] define the available
 /// attributes and components for this node.
-///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]

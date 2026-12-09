@@ -449,7 +449,7 @@ impl From<RbfProfileVariableSettings> for pywr_core::parameters::RbfProfileVaria
 /// A parameter that interpolates between a set of points using a radial basis function to
 /// create a daily profile.
 ///
-/// # JSON Examples
+/// # Examples
 ///
 /// The example below shows the definition of a [`RbfProfileParameter`] in JSON.
 ///
@@ -464,7 +464,6 @@ impl From<RbfProfileVariableSettings> for pywr_core::parameters::RbfProfileVaria
 /// ```json
 #[doc = include_str!("doc_examples/rbf_2.json")]
 /// ```
-///
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct RbfProfileParameter {
@@ -772,7 +771,7 @@ impl TryFromV1<WeeklyProfileParameterV1> for WeeklyProfileParameter {
 ///
 /// The values array should contain 24 values, one for each hour of the day.
 ///
-/// # JSON Example
+/// # Examples
 ///
 /// ```json
 #[doc = include_str!("doc_examples/dirunal_1.json")]

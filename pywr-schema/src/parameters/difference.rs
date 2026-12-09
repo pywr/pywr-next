@@ -21,7 +21,7 @@ use schemars::JsonSchema;
 ///
 /// The parameter definition is applied to the network using [`DifferenceParameter`].
 ///
-/// # JSON Examples
+/// # Examples
 ///
 /// The example below shows the defintion of a [`DifferenceParameter`] that computes the differences between:
 ///  - a monthly profile

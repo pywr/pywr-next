@@ -55,11 +55,10 @@ node_attribute_subset_enum! {
 ///
 #[doc = mermaid!("doc_diagrams/piecewise-storage.mmd")]
 ///
-/// # Available attributes and components
+/// # Rust API
 ///
 /// The enum [`PiecewiseStorageNodeAttribute`] defines the available attributes. There are no components
 /// to choose from.
-///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]

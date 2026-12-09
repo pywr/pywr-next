@@ -88,11 +88,6 @@ node_attribute_subset_enum! {
 /// When specifying the set of `nodes` to aggregate, the `component` field can be used to specify
 /// which component of the node to use. If not specified, the default component is used.
 ///
-/// # Available attributes and components
-///
-/// The enum [`AggregatedNodeAttribute`] defines the available attributes. There are no components
-/// to choose from.
-///
 /// # Examples
 ///
 /// An example using a relationship with ratio factors:
@@ -110,6 +105,10 @@ node_attribute_subset_enum! {
 #[doc = include_str!("doc_examples/aggregated_rel_coef.json")]
 /// ```
 ///
+/// # Rust API
+///
+/// The enum [`AggregatedNodeAttribute`] defines the available attributes. There are no components
+/// to choose from.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
@@ -348,10 +347,10 @@ node_attribute_subset_enum! {
 /// `component` field of the `NodeComponentReference` is ignored by this node. It is invalid
 /// to specify a node that is not a storage node in the `storage_nodes` field.
 ///
-/// # Available attributes and components
+/// # Rust API
+///
 /// The enum [`AggregatedStorageNodeAttribute`] defines the available attributes. There are no components
 /// to choose from.
-///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]

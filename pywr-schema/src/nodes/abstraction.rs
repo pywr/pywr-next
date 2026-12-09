@@ -68,11 +68,10 @@ impl TryFrom<NodeSlot> for AbstractionOutputNodeSlot {
 ///
 #[doc = mermaid!("doc_diagrams/abstraction.mmd")]
 ///
-/// # Available attributes and components
+/// # Rust API
 ///
 /// The enums [`AbstractionNodeAttribute`] and [`AbstractionNodeComponent`] define the available
 /// attributes and components for this node.
-///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]

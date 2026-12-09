@@ -53,17 +53,16 @@ node_component_subset_enum! {
 /// Flow is constrained by the `max_flow` and `min_flow` metrics. If `max_flow` is not specified,
 /// the flow is unconstrained. If `min_flow` is not specified it defaults to 0.
 ///
-/// # Available attributes and components
-///
-/// The enums [`InputNodeAttribute`] and [`InputNodeComponent`] define the available
-/// attributes and components for this node.
-///
 /// # Examples
 ///
 /// ```json
 #[doc = include_str!("doc_examples/input.json")]
 /// ```
 ///
+/// # Rust API
+///
+/// The enums [`InputNodeAttribute`] and [`InputNodeComponent`] define the available
+/// attributes and components for this node.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
@@ -248,12 +247,15 @@ node_component_subset_enum! {
     }
 }
 
-/// A node with cost, and min and max flow constraints. The node `[name]`, when connected to an upstream
-/// node and downstream node, will look like this on the model schematic:
+/// A node with cost, and min and max flow constraints.
+///
+/// The node `[name]`, when connected to an upstream node and downstream node, will look like this
+/// on the model schematic:
 ///
 #[doc = mermaid!("doc_diagrams/link-node-simple.mmd")]
 ///
 /// # Soft constraints
+///
 /// This node allows setting optional maximum and minimum soft constraints via the `soft_min.flow`
 /// and `soft_max.flow` properties. These may be breached depending on the costs set on the
 /// optional nodes. However, the combined flow through the internal nodes will always be bound
@@ -303,21 +305,22 @@ node_component_subset_enum! {
 /// - An aggregated node is added with `[name].soft_max`, `[name]` and `[name].soft_min` to ensure the flow is between
 ///   `min_flow` and `max_flow`.
 ///
-/// # Available attributes and components
+/// # Examples
 ///
-/// The enums [`LinkNodeAttribute`] and [`LinkNodeComponent`] define the available
-/// attributes and components for this node.
-///
-/// ## Examples
 /// Link soft constraints may be used in the following scenarios:
 ///  1) If the link represents a works and its `max_flow` is constrained by a reservoir rule curve,
 ///   there may be certain circumstances when over-abstracting may be required in a few occasions to
-///   ensure that demand is always met. By setting a high tuned cost via [`SoftConstraint`], this will
+///   ensure that demand is always met. By setting a high tuned `soft_max.cost`, this will
 ///   ensure that the abstraction is breached only when needed.
 ///  2) If the link represents a works and a minimum flow must be guaranteed, `soft_min` may be set
 ///   with a negative cost to allow the minimum flow requirement. However, when this cannot be met
 ///   (for example when the abstraction license or the source runs out), the minimum flow will not
 ///   be honoured and the solver will find a solution.
+///
+/// # Rust API
+///
+/// The enums [`LinkNodeAttribute`] and [`LinkNodeComponent`] define the available
+/// attributes and components for this node.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
@@ -773,11 +776,10 @@ node_component_subset_enum! {
 /// the flow is unconstrained. If `min_flow` is not specified it defaults to 0. See
 /// [`crate::nodes::DemandNode`] for an output with a required `max_flow` and a `Deficit` attribute.
 ///
-/// # Available attributes and components
+/// # Rust API
 ///
 /// The enums [`OutputNodeAttribute`] and [`OutputNodeComponent`] define the available
 /// attributes and components for this node.
-///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
@@ -1037,11 +1039,10 @@ node_attribute_subset_enum! {
 /// I.e. a negative cost will encourage the reservoir to fill, while a positive cost will encourage
 /// it to empty.
 ///
-/// # Available attributes and components
+/// # Rust API
 ///
 /// The enum [`StorageNodeAttribute`] defines the available attributes. There are no components
 /// to choose from.
-///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
@@ -1242,11 +1243,10 @@ node_component_subset_enum! {
 /// Catchment nodes create a single [`InputNode`] node in the network, but
 /// ensure that the maximum and minimum flow are equal to `flow`.
 ///
-/// # Available attributes and components
+/// # Rust API
 ///
 /// The enums [`CatchmentNodeAttribute`] and [`CatchmentNodeComponent`] define the available
 /// attributes and components for this node.
-///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
