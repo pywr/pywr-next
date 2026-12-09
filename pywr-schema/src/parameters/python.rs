@@ -68,18 +68,26 @@ pub enum PythonReturnType {
 
 /// A Parameter that uses a Python object for its calculations.
 ///
-/// This struct defines a schema for loading a [`PyClassParameter`](pywr_core::parameters::PyClassParameter) or [`PyFuncParameter`](pywr_core::parameters::PyFuncParameter) from external
-/// sources. The user provides the name of an object in the given module. Typically, this object will be
-/// a class or function the user has written. For more information on the expected format and signature of
-/// this object please refer to the [`PyClassParameter`](pywr_core::parameters::PyClassParameter) documentation. If a class is provided
-/// then it is initialised with user provided positional and/or keyword arguments that can be provided
-/// here. If a function is provided then it is called with the same arguments along with an `info`
-/// object (see below).
+/// The user provides the name of an object in the module or file given by `source`. Typically,
+/// this object will be a class or function the user has written. If a class is provided then it
+/// is initialised with the positional and keyword arguments given in `args` and `kwargs`. If a
+/// function is provided then it is called with the same arguments along with an `info` object.
+/// The expected format and signature of the object are described in the custom parameters
+/// chapter of the Pywr book.
 ///
-/// In additions `metrics` and `indices` can be specified. These dependent values from the network
+/// In addition `metrics` and `indices` can be specified. These dependent values from the network
 /// are provided to the calculation method of the Python object. This allows a custom Python
 /// parameter to use information from the current network simulation (e.g. current storage volume,
 /// other parameter value or index).
+///
+/// # Rust API
+///
+/// This parameter is loaded as a
+/// [`PyClassParameter`](pywr_core::parameters::PyClassParameter) or a
+/// [`PyFuncParameter`](pywr_core::parameters::PyFuncParameter); see the former for the
+/// expected format and signature of the Python object.
+///
+/// Loading the parameter from its JSON definition:
 ///
 /// ```
 /// use pywr_schema::parameters::Parameter;

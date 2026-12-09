@@ -16,11 +16,14 @@ use schemars::JsonSchema;
 
 /// A parameter that computes a rolling value based on a specified metric over a defined window size.
 ///
-/// The rolling function can be configured to use different aggregation functions
-/// (see [`AggFunc`] for more details). If the `min_values` is not specified, it defaults to the
-/// `window_size`, meaning that the rolling value will only be computed once enough values are
-/// available. Prior to the first `min_values` being reached, the parameter will return the
-/// `initial_value`.
+/// The past values are combined using `agg_func`, such as their sum, mean, maximum or minimum.
+/// If `min_values` is not specified, it defaults to the `window_size`, meaning that the rolling
+/// value will only be computed once enough values are available. Prior to the first `min_values`
+/// being reached, the parameter will return the `initial_value`.
+///
+/// # Rust API
+///
+/// The available aggregation functions are defined by the [`AggFunc`] enum.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
@@ -93,11 +96,14 @@ impl RollingParameter {
 
 /// A parameter that computes a rolling value based on a specified index metric over a defined window size.
 ///
-/// The rolling function can be configured to use different aggregation functions
-/// (see [`IndexAggFunc`] for more details). If the `min_values` is not specified, it defaults
-/// to the `window_size`, meaning that the rolling value will only be computed once enough values
-/// are available. Prior to the first `min_values` being reached, the parameter will return the
-/// `initial_value`.
+/// The past values are combined using `agg_func`, such as their sum, maximum, minimum, `"Any"` or
+/// `"All"`. If `min_values` is not specified, it defaults to the `window_size`, meaning that the
+/// rolling value will only be computed once enough values are available. Prior to the first
+/// `min_values` being reached, the parameter will return the `initial_value`.
+///
+/// # Rust API
+///
+/// The available aggregation functions are defined by the [`IndexAggFunc`] enum.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]

@@ -1240,8 +1240,7 @@ node_component_subset_enum! {
 /// A node to represent a catchment inflow.
 ///
 /// Catchment nodes create a single [`InputNode`] node in the network, but
-/// ensure that the maximum and minimum flow are equal to [`Self::flow`].
-///
+/// ensure that the maximum and minimum flow are equal to `flow`.
 ///
 /// # Available attributes and components
 ///

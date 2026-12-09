@@ -70,13 +70,13 @@ pub struct TurbineNode {
     /// calculated using the hydropower equation. If omitted no flow restriction is set.
     /// Units should be in units of energy per day.
     pub target: Option<Metric>,
-    /// This can be used to define where to apply the flow calculated from the hydropower production
-    /// target using the inverse hydropower equation. Default to [`TargetType::MaxFlow`])
+    /// Which flow constraint the flow calculated from `target` sets: `"MaxFlow"`, `"MinFlow"`, or
+    /// `"Both"`, which sets the flow exactly. Leave it unset for `"MaxFlow"`.
     pub target_type: Option<TargetType>,
     /// The elevation of water entering the turbine. The difference of this value with the
-    /// `turbine_elevation` gives the working head of the turbine. This is optional
-    /// and can be a constant, a value from a table, a parameter name or an inline parameter
-    /// (see [`Metric`]).
+    /// `turbine_elevation` gives the working head of the turbine. It can be a constant, a value
+    /// from a table, or the value of a parameter, such as a reservoir's level. Leave it unset to
+    /// take `turbine_elevation` as the working head.
     pub water_elevation: Option<Metric>,
     /// The elevation of the turbine. The difference between the `water_elevation` and this value
     /// gives the working head of the turbine. Default to `0.0`.

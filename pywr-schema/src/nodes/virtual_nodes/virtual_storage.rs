@@ -258,32 +258,31 @@ impl From<VirtualStorageCostAggregation> for pywr_core::node::CostAggFunc {
 /// unlimited. If `min_volume` is not specified then it is assumed to be zero.
 ///
 /// The `reset` field can be used to specify when the storage is reset to a specific volume.
-/// By default, the storage is never reset. The choices in [`VirtualStorageReset`] are:
-/// - `Never`: The storage is never reset.
-/// - `Annual`: The storage is reset annually on a specific day and month.
-/// - `Monthly`: The storage is reset every N months.
-/// - `Seasonal`: The storage is reset seasonally between a start and end date.
+/// By default, the storage is never reset. The choices are:
+/// - `"Never"`: The storage is never reset.
+/// - `"Annual"`: The storage is reset annually on a specific day and month.
+/// - `"Monthly"`: The storage is reset every N months.
+/// - `"Seasonal"`: The storage is reset seasonally between a start and end date.
 ///
 /// If the `reset` field is specified, the `reset_volume` field determines the volume to reset to.
-/// The choices in [`VirtualStorageResetVolume`] are:
-/// - `Initial`: The storage is reset to the initial volume specified in the `initial_volume` field.
+/// The choices are:
+/// - `"Initial"`: The storage is reset to the initial volume specified in the `initial_volume` field.
 ///   This is the default if `reset_volume` is not specified.
-/// - `Max`: The storage is reset to the maximum volume specified in the `max_volume` field.
+/// - `"Max"`: The storage is reset to the maximum volume specified in the `max_volume` field.
 ///
 /// The `cost` field adds a cost to the nodes in `nodes`, for example to make a licence more
 /// expensive to use as it runs low. It only applies when `cost_aggregation` is also given; without
 /// it the cost is ignored, with a warning when the model is built. A `cost_aggregation` without a
 /// `cost` is a validation problem. The `cost_aggregation` sets how each node combines its own cost with
-/// the costs of the virtual storage nodes it belongs to. The choices in
-/// [`VirtualStorageCostAggregation`] are:
-/// - `Sum`: The costs are added together.
-/// - `Max`: The largest cost is used.
-/// - `Min`: The smallest cost is used.
+/// the costs of the virtual storage nodes it belongs to. The choices are:
+/// - `"Sum"`: The costs are added together.
+/// - `"Max"`: The largest cost is used.
+/// - `"Min"`: The smallest cost is used.
 ///
 /// Each virtual storage's cost is multiplied by the node's factor before it is combined, so a
 /// negative factor makes the cost an incentive. A virtual storage in which the node's factor is
 /// zero is left out. A node without a cost of its own combines only the virtual storage costs. A virtual storage outside
-/// its active period (see `Seasonal` above) adds no cost. If nothing is left to combine, the
+/// its active period (see `"Seasonal"` above) adds no cost. If nothing is left to combine, the
 /// node's cost is zero.
 ///
 /// A node has one aggregation for all of its virtual storage nodes, so every virtual storage that
@@ -301,6 +300,10 @@ impl From<VirtualStorageCostAggregation> for pywr_core::node::CostAggFunc {
 #[doc = include_str!("doc_examples/virtual_storage_cost.json")]
 /// ```
 ///
+/// # Rust API
+///
+/// The choices for `reset`, `reset_volume` and `cost_aggregation` are defined by the enums
+/// [`VirtualStorageReset`], [`VirtualStorageResetVolume`] and [`VirtualStorageCostAggregation`].
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]

@@ -49,14 +49,13 @@ pub struct HydropowerTargetParameter {
     /// compute the actual power output in the "after" method of the parameter. This is optional
     /// and if not provided then no power output is calculated.
     pub actual_flow: Option<Metric>,
-    /// Hydropower production target. This can be a constant, a value from a table, a
-    /// parameter name or an inline parameter (see [`Metric`]). Units should be in
-    /// units of energy per day. If not provided, no flow will be calculated.
+    /// Hydropower production target, in units of energy per day. It can be a constant, a value
+    /// from a table, or the value of a parameter. Leave it unset to calculate no flow.
     pub target: Option<Metric>,
-    /// The elevation of water entering the turbine. The difference of this
-    /// value with the `turbine_elevation` gives the working head of the turbine. This is optional
-    /// and can be a constant, a value from a table, a parameter name or an inline parameter
-    /// (see [`Metric`]).
+    /// The elevation of water entering the turbine. The difference of this value with the
+    /// `turbine_elevation` gives the working head of the turbine. It can be a constant, a value
+    /// from a table, or the value of a parameter, such as a reservoir's level. Leave it unset to
+    /// take `turbine_elevation` as the working head.
     pub water_elevation: Option<Metric>,
     /// The elevation of the turbine. The difference between the `water_elevation` and this value
     /// gives the working head of the turbine. Default to `0.0`.
@@ -64,13 +63,11 @@ pub struct HydropowerTargetParameter {
     /// The minimum head for flow to occur. If the working head is less than this value, zero flow
     /// is returned. Default to `0.0`.
     pub min_head: Option<f64>,
-    /// The upper bound on the calculated flow. If set the flow returned by this
-    /// parameter will be at most this value. This is optional and can be a constant, a value from
-    /// a table, a parameter name or an inline parameter (see [`Metric`]).
+    /// The upper bound on the calculated flow. If set the flow returned by this parameter will be
+    /// at most this value. Leave it unset for no upper bound.
     pub max_flow: Option<Metric>,
-    /// The lower bound on the calculated flow. If set the flow returned by this
-    /// parameter will be at least this value. This is optional and can be a constant, a value from
-    /// a table, a parameter name or an inline parameter (see [`Metric`]).
+    /// The lower bound on the calculated flow. If set the flow returned by this parameter will be
+    /// at least this value. Leave it unset for no lower bound.
     pub min_flow: Option<Metric>,
     /// The efficiency of the turbine. Default to `1.0`.
     pub efficiency: Option<f64>,

@@ -121,9 +121,9 @@ node_component_subset_enum! {
 
 /// This is used to represent a link with losses.
 ///
-/// The loss is applied using a loss factor, [`LossFactor`], which can be applied to either the
-/// gross or net flow. If no loss factor is defined the output node "O" and the associated
-/// aggregated node are not created.
+/// The loss is applied using `loss_factor`, which can be applied to either the gross flow
+/// (`"Gross"`) or the net flow (`"Net"`). If no loss factor is defined the output node "O" and
+/// the associated aggregated node are not created.
 ///
 /// The default output metric for this node is the net flow.
 ///
@@ -132,7 +132,7 @@ node_component_subset_enum! {
 /// # Available attributes and components
 ///
 /// The enums [`LossLinkNodeAttribute`] and [`LossLinkNodeComponent`] define the available
-/// attributes and components for this node.
+/// attributes and components for this node. The loss factor is defined by [`LossFactor`].
 ///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]

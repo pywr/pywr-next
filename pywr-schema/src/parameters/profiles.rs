@@ -457,9 +457,9 @@ impl From<RbfProfileVariableSettings> for pywr_core::parameters::RbfProfileVaria
 #[doc = include_str!("doc_examples/rbf_1.json")]
 /// ```
 ///
-///  The example below shows the definition of a [`RbfProfileParameter`] in JSON with variable
-///  settings defined. This settings determine how the interpolation points be modified by
-///  external algorithms. See [`RbfProfileVariableSettings`] for more information.
+/// The example below shows the definition of a [`RbfProfileParameter`] in JSON with variable
+/// settings defined in `variable`. These settings determine how the interpolation points can be
+/// modified by external algorithms, such as an optimiser.
 ///
 /// ```json
 #[doc = include_str!("doc_examples/rbf_2.json")]

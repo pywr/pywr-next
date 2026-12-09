@@ -18,14 +18,11 @@ use pywr_v1_schema::parameters::{
 use schemars::JsonSchema;
 use std::collections::HashMap;
 
-/// Schema for a parameter that aggregates metrics using a user specified function.
+/// A parameter that aggregates several values into one using a chosen function, such as their sum, mean, maximum or minimum.
 ///
-/// Each time-step the aggregation is updated using the current values of the referenced metrics.
-/// The available aggregation functions are defined by the [`AggFunc`] enum.
+/// Each time-step the current values of `metrics` are combined using `agg_func`.
 ///
-/// This parameter definition is applied to a network using [`AggregatedParameter`].
-///
-/// See also [`AggregatedIndexParameter`] for aggregation of integer values.
+/// See also [`AggregatedIndexParameter`] for aggregation of index values.
 ///
 /// # Examples
 ///
@@ -40,7 +37,10 @@ use std::collections::HashMap;
 /// ```json
 #[doc = include_str!("doc_examples/aggregated_1.json")]
 /// ```
-
+///
+/// # Rust API
+///
+/// The available aggregation functions are defined by the [`AggFunc`] enum.
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct AggregatedParameter {
