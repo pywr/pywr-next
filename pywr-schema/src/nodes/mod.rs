@@ -750,7 +750,7 @@ impl Node {
             Node::PiecewiseStorage(n) => n.parameters.as_deref(),
             Node::Delay(n) => n.parameters.as_deref(),
             Node::Turbine(n) => n.parameters.as_deref(),
-            Node::Reservoir(n) => n.storage.parameters.as_deref(),
+            Node::Reservoir(n) => n.parameters.as_deref(),
             Node::Placeholder(_) => None,
             Node::Abstraction(n) => n.parameters.as_deref(),
         }
@@ -773,7 +773,7 @@ impl Node {
             Node::PiecewiseStorage(n) => n.parameters.as_deref_mut(),
             Node::Delay(n) => n.parameters.as_deref_mut(),
             Node::Turbine(n) => n.parameters.as_deref_mut(),
-            Node::Reservoir(n) => n.storage.parameters.as_deref_mut(),
+            Node::Reservoir(n) => n.parameters.as_deref_mut(),
             Node::Placeholder(_) => None,
             Node::Abstraction(n) => n.parameters.as_deref_mut(),
         }
