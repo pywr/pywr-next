@@ -22,7 +22,10 @@ use schemars::JsonSchema;
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct PiecewiseStore {
+    /// The top of this store, as a proportion of the node's `max_volume`. The store reaches down
+    /// to the previous step's control curve, or to empty for the first step.
     pub control_curve: Metric,
+    /// The cost per unit of net increase in volume in this store. Leave it unset for a cost of 0.
     pub cost: Option<Metric>,
 }
 

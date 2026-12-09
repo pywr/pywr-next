@@ -50,16 +50,23 @@ node_attribute_subset_enum! {
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct AnnualReset {
+    /// The day of the month on which the volume is reset.
     pub day: i8,
+    /// The month, from 1 for January to 12 for December, in which the volume is reset.
     pub month: i8,
 }
 
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct SeasonalReset {
+    /// The day of the month on which the season starts, with the storage at its reset volume.
     pub start_day: i8,
+    /// The month, from 1 for January to 12 for December, in which the season starts.
     pub start_month: i8,
+    /// The day of the month on which the season ends. Outside the season the storage does not
+    /// constrain the nodes, and is held at its reset volume.
     pub end_day: i8,
+    /// The month, from 1 for January to 12 for December, in which the season ends.
     pub end_month: i8,
 }
 

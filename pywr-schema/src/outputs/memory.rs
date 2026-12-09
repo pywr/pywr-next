@@ -79,10 +79,14 @@ impl MemoryScenarioAggregation {
 #[derive(serde::Deserialize, serde::Serialize, Debug, Default, Clone, JsonSchema, PywrVisitPaths)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryAggregation {
+    /// How each metric's values over time are aggregated, such as `"Sum"` or `"Mean"`. It is not
+    /// required if there is only one time-step.
     pub time: Option<AggFunc>,
     /// How the value of each scenario is aggregated. It is not required if there is only one
     /// scenario.
     pub scenario: Option<MemoryScenarioAggregation>,
+    /// How the values of the metrics in the metric set are aggregated. It is not required if there
+    /// is only one metric.
     pub metric: Option<AggFunc>,
 }
 

@@ -57,7 +57,7 @@ pub enum BathymetryType {
 pub struct Bathymetry {
     /// The bathymetric data and type.
     pub data: BathymetryType,
-    /// Whether the `storage` provided to the [`BathymetryType`] is proportional (0-1) or not.
+    /// Whether the volumes in `data` are proportional (0 to 1) rather than absolute.
     pub is_storage_proportional: bool,
 }
 
@@ -65,9 +65,12 @@ pub struct Bathymetry {
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct Evaporation {
-    /// The [`Metric`] containing the evaporation height.
+    /// The evaporation height, which multiplied by the surface area gives the maximum evaporation
+    /// flow.
     pub data: Metric,
-    /// The cost to assign to the [`crate::nodes::OutputNode`].
+    /// The cost per unit of evaporation. Leave it unset for a cost of 0.
+    ///
+    /// This is the cost of the internal [`crate::nodes::OutputNode`].
     pub cost: Option<Metric>,
     /// If `true` the maximum surface area will be used to calculate the evaporation volume. When
     /// `false`, the area is calculated from the bathymetric data. This defaults to `false`.
@@ -82,9 +85,11 @@ impl Evaporation {
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct Leakage {
-    /// The [`Metric`] containing the lost flow.
+    /// The maximum flow lost from the reservoir.
     pub loss: Metric,
-    /// The cost to assign to the [`crate::nodes::OutputNode`].
+    /// The cost per unit of leakage. Leave it unset for a cost of 0.
+    ///
+    /// This is the cost of the internal [`crate::nodes::OutputNode`].
     pub cost: Option<Metric>,
 }
 
@@ -92,7 +97,7 @@ pub struct Leakage {
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct Rainfall {
-    /// The [`Metric`] containing the rainfall level.
+    /// The rainfall height, which multiplied by the surface area gives the rainfall flow.
     pub data: Metric,
     /// If `true` the maximum surface area will be used to calculate the rainfall volume. When
     /// `false`, the area is calculated from the bathymetric data. This defaults to `false`.

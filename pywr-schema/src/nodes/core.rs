@@ -216,7 +216,12 @@ impl TryFromV1<InputNodeV1> for InputNode {
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct SoftConstraint {
+    /// The cost of the soft constraint. For `soft_min` it is the cost per unit of flow up to
+    /// `flow`, usually negative to encourage it; for `soft_max` it is the cost per unit of flow
+    /// above `flow`. Leave it unset for a cost of 0.
     pub cost: Option<Metric>,
+    /// The soft minimum or maximum flow, which can be breached depending on `cost`. Leave it unset
+    /// for no soft limit.
     pub flow: Option<Metric>,
 }
 

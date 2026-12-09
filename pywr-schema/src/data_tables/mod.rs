@@ -488,8 +488,13 @@ impl LoadedTableCollection {
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "pyo3", pyclass(from_py_object))]
 pub struct TableDataRef {
+    /// The name of the table to read from.
     pub table: String,
+    /// The column label of the entry, or a list of labels for a table with several header rows.
+    /// Leave it unset for a table looked up by row only.
     pub column: Option<TableIndex>,
+    /// The row label of the entry, or a list of labels for a table with several label columns.
+    /// Leave it unset for a table looked up by column only.
     pub row: Option<TableIndex>,
 }
 

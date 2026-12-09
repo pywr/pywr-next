@@ -417,15 +417,14 @@ fn estimate_epsilon(points: &[(u32, f64)]) -> Option<f64> {
 pub struct RbfProfileVariableSettings {
     /// Is this parameter an active variable?
     pub is_active: bool,
-    /// Optional maximum number of days that the interpolation points can be moved from their
-    ///  original position. If this is `None` then the points can not be moved from their
-    ///  original day of the year.
+    /// The maximum number of days that the interpolation points can be moved from their original
+    /// position. Leave it unset to keep the points on their original day of the year.
     pub days_of_year_range: Option<u32>,
-    /// Optional upper bound for the value of each interpolation point. If this is `None` then
-    ///  there is no upper bound.
+    /// The upper bound for the value of each interpolation point. Leave it unset for no upper
+    /// bound.
     pub value_upper_bounds: Option<f64>,
-    /// Optional lower bound for the value of each interpolation point. If this is `None` then
-    ///  the lower bound is zero.
+    /// The lower bound for the value of each interpolation point. Leave it unset for a lower
+    /// bound of zero.
     pub value_lower_bounds: Option<f64>,
 }
 

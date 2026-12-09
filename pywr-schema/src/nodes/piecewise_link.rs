@@ -20,8 +20,11 @@ use schemars::JsonSchema;
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct PiecewiseLinkStep {
+    /// The maximum flow through this step. Leave it unset for no limit.
     pub max_flow: Option<Metric>,
+    /// The minimum flow through this step. Leave it unset for a minimum of 0.
     pub min_flow: Option<Metric>,
+    /// The cost per unit of flow through this step. Leave it unset for a cost of 0.
     pub cost: Option<Metric>,
 }
 
