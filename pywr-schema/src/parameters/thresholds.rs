@@ -90,6 +90,8 @@ impl From<Predicate> for pywr_core::parameters::Predicate {
 #[serde(deny_unknown_fields)]
 pub struct ThresholdParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
     /// The metric to compare against the threshold.
     pub metric: Metric,
@@ -343,6 +345,8 @@ impl TryFromV1<StorageThresholdParameterV1> for ThresholdParameter {
 #[serde(deny_unknown_fields)]
 pub struct MultiThresholdParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
     /// The metric to compare against the threshold.
     pub metric: Metric,

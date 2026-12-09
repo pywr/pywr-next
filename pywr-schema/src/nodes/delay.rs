@@ -44,11 +44,10 @@ node_component_subset_enum! {
 ///
 #[doc = mermaid!("doc_diagrams/delay.mmd")]
 ///
-/// # Available attributes and components
+/// # Rust API
 ///
 /// The enums [`DelayNodeAttribute`] and [`DelayNodeComponent`] define the available
 /// attributes and components for this node.
-///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
@@ -56,7 +55,11 @@ pub struct DelayNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The number of time-steps between flow entering the node and leaving it. It must be at
+    /// least 1.
     pub delay: ConstantValue<NonZeroU64>,
+    /// The flow leaving the node in the first `delay` time-steps, before any flow that entered
+    /// it has arrived.
     pub initial_value: ConstantValue<f64>,
 }
 

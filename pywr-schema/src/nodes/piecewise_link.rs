@@ -20,8 +20,11 @@ use schemars::JsonSchema;
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct PiecewiseLinkStep {
+    /// The maximum flow through this step. Leave it unset for no limit.
     pub max_flow: Option<Metric>,
+    /// The minimum flow through this step. Leave it unset for a minimum of 0.
     pub min_flow: Option<Metric>,
+    /// The cost per unit of flow through this step. Leave it unset for a cost of 0.
     pub cost: Option<Metric>,
 }
 
@@ -48,11 +51,10 @@ node_component_subset_enum! {
 ///
 #[doc = mermaid!("doc_diagrams/piecewise.mmd")]
 ///
-/// # Available attributes and components
+/// # Rust API
 ///
 /// The enums [`PiecewiseLinkNodeAttribute`] and [`PiecewiseLinkNodeComponent`] define the available
 /// attributes and components for this node.
-///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
@@ -60,6 +62,8 @@ pub struct PiecewiseLinkNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The links that share the flow through the node, each with its own `max_flow`, `min_flow`
+    /// and `cost`. Giving later steps higher costs makes a cost that rises with the flow.
     pub steps: Vec<PiecewiseLinkStep>,
 }
 

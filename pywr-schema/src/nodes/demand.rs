@@ -46,11 +46,10 @@ node_component_subset_enum! {
 /// the `Deficit` attribute. Flow can also be constrained by the optional `min_flow` metric,
 /// which defaults to 0.
 ///
-/// # Available attributes and components
+/// # Rust API
 ///
 /// The enums [`DemandNodeAttribute`] and [`DemandNodeComponent`] define the available
 /// attributes and components for this node.
-///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
@@ -60,7 +59,10 @@ pub struct DemandNode {
     pub parameters: Option<Vec<Parameter>>,
     /// The demand, which is the maximum flow to this node.
     pub max_flow: Metric,
+    /// The minimum flow to this node, which must be met. Leave it unset for a minimum of 0.
     pub min_flow: Option<Metric>,
+    /// The cost per unit of flow to this node. A negative cost encourages the demand to be met,
+    /// and the more negative it is, the higher its priority. Leave it unset for a cost of 0.
     pub cost: Option<Metric>,
 }
 

@@ -22,7 +22,10 @@ use schemars::JsonSchema;
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct PiecewiseStore {
+    /// The top of this store, as a proportion of the node's `max_volume`. The store reaches down
+    /// to the previous step's control curve, or to empty for the first step.
     pub control_curve: Metric,
+    /// The cost per unit of net increase in volume in this store. Leave it unset for a cost of 0.
     pub cost: Option<Metric>,
 }
 
@@ -55,11 +58,10 @@ node_attribute_subset_enum! {
 ///
 #[doc = mermaid!("doc_diagrams/piecewise-storage.mmd")]
 ///
-/// # Available attributes and components
+/// # Rust API
 ///
 /// The enum [`PiecewiseStorageNodeAttribute`] defines the available attributes. There are no components
 /// to choose from.
-///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
@@ -67,10 +69,18 @@ pub struct PiecewiseStorageNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The total maximum volume of all the stores together.
     pub max_volume: Metric,
+    /// The total minimum volume of all the stores together. Leave it unset for a minimum of 0.
     pub min_volume: Option<Metric>,
+    /// The cost per unit of net increase in volume in the top store, the one above the last
+    /// step's control curve. Leave it unset for a cost of 0.
     pub cost: Option<Metric>,
+    /// The stores below the top one, from the bottom up. Each step's `control_curve` is the top of
+    /// its store as a proportion of `max_volume`, and its `cost` applies to that store.
     pub steps: Vec<PiecewiseStore>,
+    /// The total volume at the start of the run, either `"Absolute"` as a volume or
+    /// `"Proportional"` as a proportion of `max_volume`. It fills the stores from the bottom up.
     pub initial_volume: StorageInitialVolume,
 }
 

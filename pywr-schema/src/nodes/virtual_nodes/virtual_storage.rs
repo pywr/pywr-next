@@ -50,16 +50,23 @@ node_attribute_subset_enum! {
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct AnnualReset {
+    /// The day of the month on which the volume is reset.
     pub day: i8,
+    /// The month, from 1 for January to 12 for December, in which the volume is reset.
     pub month: i8,
 }
 
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct SeasonalReset {
+    /// The day of the month on which the season starts, with the storage at its reset volume.
     pub start_day: i8,
+    /// The month, from 1 for January to 12 for December, in which the season starts.
     pub start_month: i8,
+    /// The day of the month on which the season ends. Outside the season the storage does not
+    /// constrain the nodes, and is held at its reset volume.
     pub end_day: i8,
+    /// The month, from 1 for January to 12 for December, in which the season ends.
     pub end_month: i8,
 }
 
@@ -258,32 +265,31 @@ impl From<VirtualStorageCostAggregation> for pywr_core::node::CostAggFunc {
 /// unlimited. If `min_volume` is not specified then it is assumed to be zero.
 ///
 /// The `reset` field can be used to specify when the storage is reset to a specific volume.
-/// By default, the storage is never reset. The choices in [`VirtualStorageReset`] are:
-/// - `Never`: The storage is never reset.
-/// - `Annual`: The storage is reset annually on a specific day and month.
-/// - `Monthly`: The storage is reset every N months.
-/// - `Seasonal`: The storage is reset seasonally between a start and end date.
+/// By default, the storage is never reset. The choices are:
+/// - `"Never"`: The storage is never reset.
+/// - `"Annual"`: The storage is reset annually on a specific day and month.
+/// - `"Monthly"`: The storage is reset every N months.
+/// - `"Seasonal"`: The storage is reset seasonally between a start and end date.
 ///
 /// If the `reset` field is specified, the `reset_volume` field determines the volume to reset to.
-/// The choices in [`VirtualStorageResetVolume`] are:
-/// - `Initial`: The storage is reset to the initial volume specified in the `initial_volume` field.
+/// The choices are:
+/// - `"Initial"`: The storage is reset to the initial volume specified in the `initial_volume` field.
 ///   This is the default if `reset_volume` is not specified.
-/// - `Max`: The storage is reset to the maximum volume specified in the `max_volume` field.
+/// - `"Max"`: The storage is reset to the maximum volume specified in the `max_volume` field.
 ///
 /// The `cost` field adds a cost to the nodes in `nodes`, for example to make a licence more
 /// expensive to use as it runs low. It only applies when `cost_aggregation` is also given; without
 /// it the cost is ignored, with a warning when the model is built. A `cost_aggregation` without a
 /// `cost` is a validation problem. The `cost_aggregation` sets how each node combines its own cost with
-/// the costs of the virtual storage nodes it belongs to. The choices in
-/// [`VirtualStorageCostAggregation`] are:
-/// - `Sum`: The costs are added together.
-/// - `Max`: The largest cost is used.
-/// - `Min`: The smallest cost is used.
+/// the costs of the virtual storage nodes it belongs to. The choices are:
+/// - `"Sum"`: The costs are added together.
+/// - `"Max"`: The largest cost is used.
+/// - `"Min"`: The smallest cost is used.
 ///
 /// Each virtual storage's cost is multiplied by the node's factor before it is combined, so a
 /// negative factor makes the cost an incentive. A virtual storage in which the node's factor is
 /// zero is left out. A node without a cost of its own combines only the virtual storage costs. A virtual storage outside
-/// its active period (see `Seasonal` above) adds no cost. If nothing is left to combine, the
+/// its active period (see `"Seasonal"` above) adds no cost. If nothing is left to combine, the
 /// node's cost is zero.
 ///
 /// A node has one aggregation for all of its virtual storage nodes, so every virtual storage that
@@ -301,6 +307,10 @@ impl From<VirtualStorageCostAggregation> for pywr_core::node::CostAggFunc {
 #[doc = include_str!("doc_examples/virtual_storage_cost.json")]
 /// ```
 ///
+/// # Rust API
+///
+/// The choices for `reset`, `reset_volume` and `cost_aggregation` are defined by the enums
+/// [`VirtualStorageReset`], [`VirtualStorageResetVolume`] and [`VirtualStorageCostAggregation`].
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
@@ -308,16 +318,34 @@ pub struct VirtualStorageNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The nodes whose flows draw down the storage. Each can name the `component` whose flow is
+    /// used, or leave it unset for the node's default.
     pub nodes: Vec<NodeComponentReference>,
+    /// One factor for each of the `nodes`, which multiplies its flow to give its drawdown of the
+    /// storage. Leave it unset for a factor of 1.0 for each node.
     pub factors: Option<Vec<f64>>,
+    /// The maximum volume of the storage. Leave it unset for no limit.
     pub max_volume: Option<Metric>,
+    /// The minimum volume of the storage, below which the `nodes` cannot draw it. Leave it unset
+    /// for a minimum of 0.
     pub min_volume: Option<Metric>,
+    /// A cost added to each of the `nodes`, for example to make a licence more expensive to use as
+    /// it runs low. It applies only with a `cost_aggregation`.
     pub cost: Option<Metric>,
     /// How each node combines `cost` with its own cost. The cost is ignored without it.
     pub cost_aggregation: Option<VirtualStorageCostAggregation>,
+    /// The volume at the start of the run, either `"Absolute"` as a volume or `"Proportional"` as
+    /// a proportion of `max_volume`.
     pub initial_volume: StorageInitialVolume,
+    /// When the volume is reset: `"Never"`, `"Annual"` on a day and month, `"Monthly"` every
+    /// number of months, or `"Seasonal"` between a start and an end date. Leave it unset to never
+    /// reset.
     pub reset: Option<VirtualStorageReset>,
+    /// The volume a reset returns to: `"Initial"`, the `initial_volume`, or `"Max"`, the
+    /// `max_volume`. Leave it unset for `"Initial"`.
     pub reset_volume: Option<VirtualStorageResetVolume>,
+    /// A rolling window, in `"Days"` or `"Timesteps"`, after which the volume used is recovered,
+    /// as for a rolling licence. Leave it unset for no recovery.
     pub window: Option<RollingWindow>,
 }
 

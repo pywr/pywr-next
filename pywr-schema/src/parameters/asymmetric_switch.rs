@@ -14,11 +14,21 @@ use pywr_schema_macros::PywrVisitAll;
 use pywr_v1_schema::parameters::AsymmetricSwitchIndexParameter as AsymmetricSwitchIndexParameterV1;
 use schemars::JsonSchema;
 
+/// A switch that turns on and off under different conditions, and returns 1 while on and 0 while off.
+///
+/// The switch starts off. It turns on in a time-step where `on_index_metric` is non-zero. Once on,
+/// it stays on while `on_index_metric` is non-zero, and when that is zero it stays on until
+/// `off_index_metric` is also zero. Different conditions for switching on and off let a rule,
+/// such as a restriction, persist until a recovery condition is met.
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct AsymmetricSwitchIndexParameter {
     pub meta: NamedMeta,
+    /// The condition that turns the switch on. The switch is on in any time-step where it is
+    /// non-zero.
     pub on_index_metric: IndexMetric,
+    /// The condition that keeps the switch on once it is on. The switch turns off when both this
+    /// and `on_index_metric` are zero.
     pub off_index_metric: IndexMetric,
 }
 

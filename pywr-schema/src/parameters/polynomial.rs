@@ -15,15 +15,31 @@ use pywr_schema_macros::{PywrVisitAll, skip_serializing_none};
 use pywr_v1_schema::parameters::Polynomial1DParameter as Polynomial1DParameterV1;
 use schemars::JsonSchema;
 
+/// A parameter that applies a polynomial to another value, such as a reservoir's volume.
+///
+/// Each time-step the current value of `metric` is first scaled and offset, as
+/// x = value × `scale` + `offset`, with `scale` defaulting to 1 and `offset` to 0. The
+/// parameter then returns c<sub>0</sub> + c<sub>1</sub>x + c<sub>2</sub>x<sup>2</sup> + …, where
+/// c<sub>0</sub>, c<sub>1</sub>, c<sub>2</sub> and so on are the entries of `coefficients` in
+/// order: the first is the constant term, and each later one multiplies the next power of x.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct Polynomial1DParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
+    /// The value the polynomial is applied to, such as a reservoir's volume.
     pub metric: Metric,
+    /// The coefficients of the polynomial, from the constant term up: the first is the constant,
+    /// the second multiplies x, the third x<sup>2</sup>, and so on.
     pub coefficients: Vec<f64>,
+    /// The factor `metric` is multiplied by before the polynomial is applied. Leave it unset
+    /// for 1.0.
     pub scale: Option<f64>,
+    /// The amount added to `metric`, after `scale`, before the polynomial is applied. Leave it
+    /// unset for 0.0.
     pub offset: Option<f64>,
 }
 

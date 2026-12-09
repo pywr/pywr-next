@@ -121,19 +121,18 @@ node_component_subset_enum! {
 
 /// This is used to represent a link with losses.
 ///
-/// The loss is applied using a loss factor, [`LossFactor`], which can be applied to either the
-/// gross or net flow. If no loss factor is defined the output node "O" and the associated
-/// aggregated node are not created.
+/// The loss is applied using `loss_factor`, which can be applied to either the gross flow
+/// (`"Gross"`) or the net flow (`"Net"`). If no loss factor is defined the output node "O" and
+/// the associated aggregated node are not created.
 ///
 /// The default output metric for this node is the net flow.
 ///
 #[doc = mermaid!("doc_diagrams/loss-link.mmd")]
 ///
-/// # Available attributes and components
+/// # Rust API
 ///
 /// The enums [`LossLinkNodeAttribute`] and [`LossLinkNodeComponent`] define the available
-/// attributes and components for this node.
-///
+/// attributes and components for this node. The loss factor is defined by [`LossFactor`].
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
@@ -141,9 +140,18 @@ pub struct LossLinkNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The loss, as a `"Gross"` factor, the proportion of the flow into the node that is lost, or
+    /// a `"Net"` factor, the loss as a proportion of the flow leaving the node. Leave it unset for
+    /// no loss.
     pub loss_factor: Option<LossFactor>,
+    /// The minimum net flow, the flow leaving the node after the loss. Leave it unset for a
+    /// minimum of 0.
     pub min_net_flow: Option<Metric>,
+    /// The maximum net flow, the flow leaving the node after the loss. Leave it unset for no
+    /// limit.
     pub max_net_flow: Option<Metric>,
+    /// The cost per unit of net flow, the flow leaving the node after the loss. Leave it unset for
+    /// a cost of 0.
     pub net_cost: Option<Metric>,
 }
 

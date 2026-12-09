@@ -43,6 +43,8 @@ fn check_profile_length(values: &ConstantFloatVec, allowed: &'static [usize]) ->
 #[serde(deny_unknown_fields)]
 pub struct DailyProfileParameter {
     pub meta: NamedMeta,
+    /// One value for each day of the year, 366 in all, from the 1st of January. With 365 values,
+    /// the 29th of February takes the value of the 28th.
     pub values: ConstantFloatVec,
 }
 
@@ -121,12 +123,21 @@ impl From<MonthlyInterpDay> for pywr_core::parameters::MonthlyInterpDay {
     }
 }
 
+/// A parameter that repeats a profile of twelve values every year, one for each month.
+///
+/// The first value applies in January and the last in December. By default, the value is constant
+/// through each month. Set `interp_day` to interpolate linearly between months instead: with
+/// `"First"` each month's value applies on its first day, and with `"Last"` on its last day.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct MonthlyProfileParameter {
     pub meta: NamedMeta,
+    /// Twelve values, one for each month from January to December.
     pub values: ConstantFloatVec,
+    /// Whether to interpolate linearly between months: `"First"` if each value applies on the first
+    /// day of its month, or `"Last"` if on the last day. Leave it unset for a value that is
+    /// constant through each month.
     pub interp_day: Option<MonthlyInterpDay>,
 }
 
@@ -197,13 +208,27 @@ impl TryFromV1<MonthlyProfileParameterV1> for MonthlyProfileParameter {
     }
 }
 
+/// A parameter that falls at a constant rate through the year, from 1 on a reset date, for use as a control curve.
+///
+/// On the reset date, set by `reset_day` and `reset_month` (1st of January by default),
+/// the value is 1. It then falls by the same amount each day until the next reset date, when it
+/// returns to 1. With `residual_days` unset the value has fallen to 0 by the end of the year.
+/// Setting it to a number of days leaves that many days' share of the year in place, so the value
+/// ends the year at `residual_days` divided by the days in the year. A licence that should be
+/// used evenly through the year is a typical use.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct UniformDrawdownProfileParameter {
     pub meta: NamedMeta,
+    /// The day of the month on which the value returns to 1. Leave it unset for the 1st.
     pub reset_day: Option<ConstantValue<u64>>,
+    /// The month, from 1 for January to 12 for December, in which the value returns to 1. Leave it
+    /// unset for January.
     pub reset_month: Option<ConstantValue<u64>>,
+    /// The number of days' share of the year left at the end of the year, so the value ends the
+    /// year at `residual_days` divided by the days in the year. Leave it unset for 0, so the value
+    /// falls to 0.
     pub residual_days: Option<ConstantValue<u64>>,
 }
 
@@ -392,15 +417,14 @@ fn estimate_epsilon(points: &[(u32, f64)]) -> Option<f64> {
 pub struct RbfProfileVariableSettings {
     /// Is this parameter an active variable?
     pub is_active: bool,
-    /// Optional maximum number of days that the interpolation points can be moved from their
-    ///  original position. If this is `None` then the points can not be moved from their
-    ///  original day of the year.
+    /// The maximum number of days that the interpolation points can be moved from their original
+    /// position. Leave it unset to keep the points on their original day of the year.
     pub days_of_year_range: Option<u32>,
-    /// Optional upper bound for the value of each interpolation point. If this is `None` then
-    ///  there is no upper bound.
+    /// The upper bound for the value of each interpolation point. Leave it unset for no upper
+    /// bound.
     pub value_upper_bounds: Option<f64>,
-    /// Optional lower bound for the value of each interpolation point. If this is `None` then
-    ///  the lower bound is zero.
+    /// The lower bound for the value of each interpolation point. Leave it unset for a lower
+    /// bound of zero.
     pub value_lower_bounds: Option<f64>,
 }
 
@@ -424,7 +448,7 @@ impl From<RbfProfileVariableSettings> for pywr_core::parameters::RbfProfileVaria
 /// A parameter that interpolates between a set of points using a radial basis function to
 /// create a daily profile.
 ///
-/// # JSON Examples
+/// # Examples
 ///
 /// The example below shows the definition of a [`RbfProfileParameter`] in JSON.
 ///
@@ -432,14 +456,13 @@ impl From<RbfProfileVariableSettings> for pywr_core::parameters::RbfProfileVaria
 #[doc = include_str!("doc_examples/rbf_1.json")]
 /// ```
 ///
-///  The example below shows the definition of a [`RbfProfileParameter`] in JSON with variable
-///  settings defined. This settings determine how the interpolation points be modified by
-///  external algorithms. See [`RbfProfileVariableSettings`] for more information.
+/// The example below shows the definition of a [`RbfProfileParameter`] in JSON with variable
+/// settings defined in `variable`. These settings determine how the interpolation points can be
+/// modified by external algorithms, such as an optimiser.
 ///
 /// ```json
 #[doc = include_str!("doc_examples/rbf_2.json")]
 /// ```
-///
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct RbfProfileParameter {
@@ -623,16 +646,6 @@ impl From<WeeklyInterpDay> for pywr_core::parameters::WeeklyInterpDay {
 
 /// A parameter to handle a weekly profile of 52 or 53 weeks.
 ///
-/// # Arguments
-///
-/// * `values` - The weekly values; this can be an array of 52 or 53 values. With 52 items,
-///   the value for the 53<sup>rd</sup> week (day 364 - 29<sup>th</sup> Dec or 30<sup>th</sup>
-///   Dec for a leap year) is copied from week 52<sup>nd</sup>.
-/// * `interp_day` - This is an optional field to control the parameter interpolation. When this
-///   is not provided, the profile is piecewise. When this equals "First" or "Last", the values
-///   are linearly interpolated in each week and the string specifies whether the given values are
-///   the first or last day of the week. See the examples below for more information.
-///
 /// ## Interpolation notes
 /// When the profile is interpolated, the following assumptions are made for a 52-week profile due to the missing
 /// values on the 53<sup>rd</sup> week:
@@ -687,7 +700,13 @@ impl From<WeeklyInterpDay> for pywr_core::parameters::WeeklyInterpDay {
 #[serde(deny_unknown_fields)]
 pub struct WeeklyProfileParameter {
     pub meta: NamedMeta,
+    /// The weekly values, 52 or 53 of them. With 52, the 53<sup>rd</sup> week (from day 364, the
+    /// 29<sup>th</sup> of December, or the 30<sup>th</sup> in a leap year) takes the value of the
+    /// 52<sup>nd</sup>.
     pub values: ConstantFloatVec,
+    /// Whether to interpolate linearly within each week: `"First"` if each value applies on the
+    /// first day of its week, or `"Last"` if on the last day. Leave it unset for a value that is
+    /// constant through each week.
     pub interp_day: Option<WeeklyInterpDay>,
 }
 
@@ -751,7 +770,7 @@ impl TryFromV1<WeeklyProfileParameterV1> for WeeklyProfileParameter {
 ///
 /// The values array should contain 24 values, one for each hour of the day.
 ///
-/// # JSON Example
+/// # Examples
 ///
 /// ```json
 #[doc = include_str!("doc_examples/dirunal_1.json")]
@@ -762,6 +781,7 @@ impl TryFromV1<WeeklyProfileParameterV1> for WeeklyProfileParameter {
 #[serde(deny_unknown_fields)]
 pub struct DirunalProfileParameter {
     pub meta: NamedMeta,
+    /// Twenty-four values, one for each hour of the day from midnight.
     pub values: ConstantFloatVec,
 }
 

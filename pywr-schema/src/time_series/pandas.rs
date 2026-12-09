@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 #[serde(deny_unknown_fields)]
 pub struct PandasTimeSeries {
     pub meta: NamedMeta,
+    /// The name of the column that holds the dates and times. Leave it unset to use the first
+    /// column, if it holds dates.
     pub time_col: Option<String>,
     /// Path to the dataset. If this is a relative path, it will be resolved relative to the provided data path.
     pub path: PathBuf,

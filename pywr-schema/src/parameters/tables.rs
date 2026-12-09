@@ -21,17 +21,34 @@ use pywr_v1_schema::parameters::TablesArrayParameter as TablesArrayParameterV1;
 use schemars::JsonSchema;
 use std::path::PathBuf;
 
+/// A parameter that reads a time series of values, one per time-step, from an array in an HDF5 file.
+///
+/// The array is found in the file at `url`, in the group named by `where`, as the dataset named
+/// by `node`. Its rows are time-steps. If `scenario` names a scenario group, each column holds
+/// the values for one scenario in that group; otherwise only the first column is used. The
+/// `timestep_offset` shifts which row is read, for example to read the previous time-step's
+/// value; a row before the first or after the last reads the first or last row instead. This
+/// parameter needs Pywr built with HDF5 support.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitMetrics, PywrVisitPaths)]
 #[serde(deny_unknown_fields)]
 pub struct TablesArrayParameter {
     pub meta: NamedMeta,
+    /// The name of the array in the HDF5 file, within the group `where`.
     pub node: String,
+    /// The group in the HDF5 file that holds the array, such as `"/"`.
     #[serde(rename = "where")]
     pub wh: String,
+    /// The scenario group whose scenarios are the columns of the array. Leave it unset to read only
+    /// the first column.
     pub scenario: Option<String>,
+    /// A hash of the file, `"MD5"` or `"SHA256"`, checked when the model is loaded so a changed
+    /// file is noticed. Leave it unset for no check.
     pub checksum: Option<Checksum>,
+    /// The path to the HDF5 file.
     pub url: PathBuf,
+    /// The number of rows to shift the row read, such as -1 to read the previous time-step's
+    /// value. Leave it unset for 0.
     pub timestep_offset: Option<i32>,
 }
 

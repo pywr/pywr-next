@@ -52,11 +52,10 @@ node_component_subset_enum! {
 /// This turbine node can be used to set a flow constraint based on a hydropower production target.
 /// The turbine elevation, minimum head and efficiency can also be configured.
 ///
-/// # Available attributes and components
+/// # Rust API
 ///
 /// The enums [`TurbineNodeAttribute`] and [`TurbineNodeComponent`] define the available
 /// attributes and components for this node.
-///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
@@ -64,18 +63,19 @@ pub struct TurbineNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The cost per unit of flow through the turbine. Leave it unset for a cost of 0.
     pub cost: Option<Metric>,
     /// Hydropower production target. If set the node's max flow is limited to the flow
     /// calculated using the hydropower equation. If omitted no flow restriction is set.
     /// Units should be in units of energy per day.
     pub target: Option<Metric>,
-    /// This can be used to define where to apply the flow calculated from the hydropower production
-    /// target using the inverse hydropower equation. Default to [`TargetType::MaxFlow`])
+    /// Which flow constraint the flow calculated from `target` sets: `"MaxFlow"`, `"MinFlow"`, or
+    /// `"Both"`, which sets the flow exactly. Leave it unset for `"MaxFlow"`.
     pub target_type: Option<TargetType>,
     /// The elevation of water entering the turbine. The difference of this value with the
-    /// `turbine_elevation` gives the working head of the turbine. This is optional
-    /// and can be a constant, a value from a table, a parameter name or an inline parameter
-    /// (see [`Metric`]).
+    /// `turbine_elevation` gives the working head of the turbine. It can be a constant, a value
+    /// from a table, or the value of a parameter, such as a reservoir's level. Leave it unset to
+    /// take `turbine_elevation` as the working head.
     pub water_elevation: Option<Metric>,
     /// The elevation of the turbine. The difference between the `water_elevation` and this value
     /// gives the working head of the turbine. Default to `0.0`.

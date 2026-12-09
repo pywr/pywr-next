@@ -18,16 +18,13 @@ use pywr_v1_schema::parameters::{
 use schemars::JsonSchema;
 use std::collections::HashMap;
 
-/// Schema for a parameter that aggregates metrics using a user specified function.
+/// A parameter that aggregates several values into one using a chosen function, such as their sum, mean, maximum or minimum.
 ///
-/// Each time-step the aggregation is updated using the current values of the referenced metrics.
-/// The available aggregation functions are defined by the [`AggFunc`] enum.
+/// Each time-step the current values of `metrics` are combined using `agg_func`.
 ///
-/// This parameter definition is applied to a network using [`AggregatedParameter`].
+/// See also [`AggregatedIndexParameter`] for aggregation of index values.
 ///
-/// See also [`AggregatedIndexParameter`] for aggregation of integer values.
-///
-/// # JSON Examples
+/// # Examples
 ///
 /// The example below shows the definition of an [`AggregatedParameter`] that sums the values
 /// from a variety of sources:
@@ -40,13 +37,20 @@ use std::collections::HashMap;
 /// ```json
 #[doc = include_str!("doc_examples/aggregated_1.json")]
 /// ```
-
+///
+/// # Rust API
+///
+/// The available aggregation functions are defined by the [`AggFunc`] enum.
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct AggregatedParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
+    /// How the values of `metrics` are combined, such as `"Sum"`, `"Mean"`, `"Max"` or `"Min"`.
     pub agg_func: AggFunc,
+    /// The values to combine.
     pub metrics: Vec<Metric>,
 }
 
@@ -115,12 +119,26 @@ impl TryFromV1<AggregatedParameterV1> for AggregatedParameter {
     }
 }
 
+/// A parameter that combines several index values into one, such as their sum or the maximum or minimum.
+///
+/// Each time-step the current values of `metrics` are combined using `agg_func`: their sum,
+/// product, minimum or maximum; `"Any"`, which is 1 if any value is non-zero and otherwise 0;
+/// `"All"`, which is 1 if every value is non-zero and otherwise 0; or a Python function. The
+/// result is an index, a whole number, so it can choose a value in another parameter such as an
+/// `IndexedArrayParameter`.
+///
+/// See also `AggregatedParameter`, which combines decimal values.
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct AggregatedIndexParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
+    /// How the values of `metrics` are combined, such as `"Sum"`, `"Max"`, `"Min"`, `"Any"` or
+    /// `"All"`.
     pub agg_func: IndexAggFunc,
+    /// The index values to combine.
     pub metrics: Vec<IndexMetric>,
 }
 

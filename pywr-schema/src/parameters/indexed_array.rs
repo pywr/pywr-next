@@ -14,13 +14,23 @@ use pywr_schema_macros::PywrVisitAll;
 use pywr_v1_schema::parameters::IndexedArrayParameter as IndexedArrayParameterV1;
 use schemars::JsonSchema;
 
+/// A parameter that chooses one of several values using an index, such as a storage zone or a drought level.
+///
+/// Each time-step the current value of `index_metric` picks an entry of `metrics`, counting from
+/// 0, and the parameter returns that entry's current value. It is commonly paired with a
+/// `ControlCurveIndexParameter`, to apply a different value in each storage zone. The model
+/// stops with an error if the index is past the end of `metrics`.
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct IndexedArrayParameter {
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
+    /// The values to choose from. `index_metric` picks one, counting from 0.
     #[serde(alias = "params")]
     pub metrics: Vec<Metric>,
+    /// The index that picks an entry of `metrics`, such as a `ControlCurveIndexParameter`.
     pub index_metric: IndexMetric,
 }
 

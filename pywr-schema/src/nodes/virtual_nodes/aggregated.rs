@@ -88,11 +88,6 @@ node_attribute_subset_enum! {
 /// When specifying the set of `nodes` to aggregate, the `component` field can be used to specify
 /// which component of the node to use. If not specified, the default component is used.
 ///
-/// # Available attributes and components
-///
-/// The enum [`AggregatedNodeAttribute`] defines the available attributes. There are no components
-/// to choose from.
-///
 /// # Examples
 ///
 /// An example using a relationship with ratio factors:
@@ -110,6 +105,10 @@ node_attribute_subset_enum! {
 #[doc = include_str!("doc_examples/aggregated_rel_coef.json")]
 /// ```
 ///
+/// # Rust API
+///
+/// The enum [`AggregatedNodeAttribute`] defines the available attributes. There are no components
+/// to choose from.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
@@ -117,9 +116,15 @@ pub struct AggregatedNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The nodes whose flows are constrained together. Each can name the `component` whose flow
+    /// is used, or leave it unset for the node's default.
     pub nodes: Vec<NodeComponentReference>,
+    /// The maximum total flow through the `nodes`. Leave it unset for no limit.
     pub max_flow: Option<Metric>,
+    /// The minimum total flow through the `nodes`. Leave it unset for a minimum of 0.
     pub min_flow: Option<Metric>,
+    /// A relationship between the flows of the `nodes`: `"Proportion"`, `"Ratio"`,
+    /// `"Coefficients"` or `"Exclusive"`. Leave it unset for none.
     pub relationship: Option<Relationship>,
 }
 
@@ -342,10 +347,10 @@ node_attribute_subset_enum! {
 /// `component` field of the `NodeComponentReference` is ignored by this node. It is invalid
 /// to specify a node that is not a storage node in the `storage_nodes` field.
 ///
-/// # Available attributes and components
+/// # Rust API
+///
 /// The enum [`AggregatedStorageNodeAttribute`] defines the available attributes. There are no components
 /// to choose from.
-///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Clone, Default, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
@@ -353,6 +358,7 @@ pub struct AggregatedStorageNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
+    /// The storage nodes whose volumes are added together.
     pub storage_nodes: Vec<NodeComponentReference>,
 }
 

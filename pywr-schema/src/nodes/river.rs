@@ -111,16 +111,17 @@ pub enum RoutingMethod {
 ///
 /// ## Muskingum routing
 ///
-/// # Available attributes and components
+/// # Rust API
 ///
 /// The enums [`RiverNodeAttribute`] and [`RiverNodeComponent`] define the available
 /// attributes and components for this node.
-///
 pub struct RiverNode {
     pub meta: NodeMeta,
     /// Optional local parameters.
     pub parameters: Option<Vec<Parameter>>,
-    /// An optional loss. This internally creates an [`crate::nodes::OutputNode`] and
+    /// The loss, as a `"Gross"` or `"Net"` factor. Leave it unset for no loss.
+    ///
+    /// This internally creates an [`crate::nodes::OutputNode`] and
     /// [`pywr_core::aggregated_node::AggregatedNode`] to handle the loss.
     pub loss_factor: Option<LossFactor>,
     /// The routing method to use.

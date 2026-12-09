@@ -601,7 +601,10 @@ impl VisitReferences for TimeSeriesColumns {
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "pyo3", pyclass(from_py_object))]
 pub struct TimeSeriesReference {
+    /// The name of the time series to read from.
     pub name: String,
+    /// Which data to read: a `"Column"` by its name, or a `"Scenario"` group, with one column for
+    /// each scenario in the group. Leave it unset for a time series with a single column of data.
     pub columns: Option<TimeSeriesColumns>,
 }
 

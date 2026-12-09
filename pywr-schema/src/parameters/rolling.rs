@@ -16,20 +16,29 @@ use schemars::JsonSchema;
 
 /// A parameter that computes a rolling value based on a specified metric over a defined window size.
 ///
-/// The rolling function can be configured to use different aggregation functions
-/// (see [`AggFunc`] for more details). If the `min_values` is not specified, it defaults to the
-/// `window_size`, meaning that the rolling value will only be computed once enough values are
-/// available. Prior to the first `min_values` being reached, the parameter will return the
-/// `initial_value`.
+/// The past values are combined using `agg_func`, such as their sum, mean, maximum or minimum.
+/// If `min_values` is not specified, it defaults to the `window_size`, meaning that the rolling
+/// value will only be computed once enough values are available. Prior to the first `min_values`
+/// being reached, the parameter will return the `initial_value`.
+///
+/// # Rust API
+///
+/// The available aggregation functions are defined by the [`AggFunc`] enum.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct RollingParameter {
     pub meta: NamedMeta,
+    /// The value whose past values are combined.
     pub metric: Metric,
+    /// The number of past time-steps' values of `metric` that are combined.
     pub window_size: u64,
+    /// The value returned until `min_values` values of `metric` have been recorded.
     pub initial_value: f64,
+    /// The number of values of `metric` needed before they are combined. Leave it unset for
+    /// `window_size`.
     pub min_values: Option<u64>,
+    /// How the past values are combined, such as `"Sum"`, `"Mean"`, `"Max"` or `"Min"`.
     pub agg_func: AggFunc,
 }
 
@@ -87,20 +96,29 @@ impl RollingParameter {
 
 /// A parameter that computes a rolling value based on a specified index metric over a defined window size.
 ///
-/// The rolling function can be configured to use different aggregation functions
-/// (see [`IndexAggFunc`] for more details). If the `min_values` is not specified, it defaults
-/// to the `window_size`, meaning that the rolling value will only be computed once enough values
-/// are available. Prior to the first `min_values` being reached, the parameter will return the
-/// `initial_value`.
+/// The past values are combined using `agg_func`, such as their sum, maximum, minimum, `"Any"` or
+/// `"All"`. If `min_values` is not specified, it defaults to the `window_size`, meaning that the
+/// rolling value will only be computed once enough values are available. Prior to the first
+/// `min_values` being reached, the parameter will return the `initial_value`.
+///
+/// # Rust API
+///
+/// The available aggregation functions are defined by the [`IndexAggFunc`] enum.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct RollingIndexParameter {
     pub meta: NamedMeta,
+    /// The index value whose past values are combined.
     pub metric: IndexMetric,
+    /// The number of past time-steps' values of `metric` that are combined.
     pub window_size: u64,
+    /// The index returned until `min_values` values of `metric` have been recorded.
     pub initial_value: u64,
+    /// The number of values of `metric` needed before they are combined. Leave it unset for
+    /// `window_size`.
     pub min_values: Option<u64>,
+    /// How the past values are combined, such as `"Sum"`, `"Max"`, `"Min"`, `"Any"` or `"All"`.
     pub agg_func: IndexAggFunc,
 }
 

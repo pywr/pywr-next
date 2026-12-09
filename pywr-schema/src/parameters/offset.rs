@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 
 /// A parameter that returns a fixed delta from another metric.
 ///
-/// # JSON Examples
+/// # Examples
 ///
 /// A simple example that returns 3.14 plus the value of the Parameter "my-other-parameter".
 /// ```json
@@ -23,13 +23,14 @@ use schemars::JsonSchema;
 /// ```json
 #[doc = include_str!("doc_examples/offset_variable.json")]
 /// ```
-///
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct OffsetParameter {
     /// Meta-data.
     pub meta: NamedMeta,
+    /// When the value is calculated in each time-step: `"Before"` the flows are allocated, `"After"`
+    /// they are allocated, or `"Both"`. Use `"After"` to read the flows of the time-step itself.
     pub phase: ParameterPhase,
     /// The offset value applied to the metric.
     ///

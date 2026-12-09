@@ -79,10 +79,14 @@ impl MemoryScenarioAggregation {
 #[derive(serde::Deserialize, serde::Serialize, Debug, Default, Clone, JsonSchema, PywrVisitPaths)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryAggregation {
+    /// How each metric's values over time are aggregated, such as `"Sum"` or `"Mean"`. It is not
+    /// required if there is only one time-step.
     pub time: Option<AggFunc>,
     /// How the value of each scenario is aggregated. It is not required if there is only one
     /// scenario.
     pub scenario: Option<MemoryScenarioAggregation>,
+    /// How the values of the metrics in the metric set are aggregated. It is not required if there
+    /// is only one metric.
     pub metric: Option<AggFunc>,
 }
 
@@ -188,13 +192,27 @@ impl From<MemoryAggregationOrder> for pywr_core::recorders::AggregationOrder {
     }
 }
 
+/// Keep the values of one metric set in memory, to be summarised as one value or a few once the model has run.
+///
+/// Nothing is written to a file. When the run ends, the values of the metrics in `metric_set` are
+/// combined as `aggregation` sets out: over the metrics, over time and over the scenarios. `order`
+/// says whether the metrics or time are combined first, and the scenarios are always combined
+/// last. The result is read from the model's results after the run, for example from Python, so
+/// this output suits a summary such as the total deficit, or a value for an optimisation to
+/// improve.
 #[skip_serializing_none]
 #[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitPaths)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryOutput {
     pub meta: NamedMeta,
+    /// The metric set whose values are kept.
     pub metric_set: String,
+    /// How the values are combined over the metrics, over time and over the scenarios. Each is
+    /// needed only where there is more than one value to combine.
     pub aggregation: Option<MemoryAggregation>,
+    /// Which are combined first: `"MetricTimeScenario"`, the metrics then time, or
+    /// `"TimeMetricScenario"`, time then the metrics. The scenarios are always combined last.
+    /// Leave it unset for `"MetricTimeScenario"`.
     pub order: Option<MemoryAggregationOrder>,
 }
 

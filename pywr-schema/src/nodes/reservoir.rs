@@ -57,7 +57,7 @@ pub enum BathymetryType {
 pub struct Bathymetry {
     /// The bathymetric data and type.
     pub data: BathymetryType,
-    /// Whether the `storage` provided to the [`BathymetryType`] is proportional (0-1) or not.
+    /// Whether the volumes in `data` are proportional (0 to 1) rather than absolute.
     pub is_storage_proportional: bool,
 }
 
@@ -65,9 +65,12 @@ pub struct Bathymetry {
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct Evaporation {
-    /// The [`Metric`] containing the evaporation height.
+    /// The evaporation height, which multiplied by the surface area gives the maximum evaporation
+    /// flow.
     pub data: Metric,
-    /// The cost to assign to the [`crate::nodes::OutputNode`].
+    /// The cost per unit of evaporation. Leave it unset for a cost of 0.
+    ///
+    /// This is the cost of the internal [`crate::nodes::OutputNode`].
     pub cost: Option<Metric>,
     /// If `true` the maximum surface area will be used to calculate the evaporation volume. When
     /// `false`, the area is calculated from the bathymetric data. This defaults to `false`.
@@ -82,9 +85,11 @@ impl Evaporation {
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct Leakage {
-    /// The [`Metric`] containing the lost flow.
+    /// The maximum flow lost from the reservoir.
     pub loss: Metric,
-    /// The cost to assign to the [`crate::nodes::OutputNode`].
+    /// The cost per unit of leakage. Leave it unset for a cost of 0.
+    ///
+    /// This is the cost of the internal [`crate::nodes::OutputNode`].
     pub cost: Option<Metric>,
 }
 
@@ -92,7 +97,7 @@ pub struct Leakage {
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct Rainfall {
-    /// The [`Metric`] containing the rainfall level.
+    /// The rainfall height, which multiplied by the surface area gives the rainfall flow.
     pub data: Metric,
     /// If `true` the maximum surface area will be used to calculate the rainfall volume. When
     /// `false`, the area is calculated from the bathymetric data. This defaults to `false`.
@@ -210,17 +215,16 @@ impl TryFrom<NodeSlot> for ReservoirOutputNodeSlot {
 ///   connects to the reservoir. This is a cap, not a guaranteed minimum release. By default it
 ///   feeds the shared outflow; with `connect_to_outflow: false` it exposes the `Compensation`
 ///   output slot for an edge's `from_slot` property.
-/// - Spill: a [`pywr_core::node::LinkNode`] that feeds the shared outflow by default; with
+/// - Spill: a link node that feeds the shared outflow by default; with
 ///   `connect_to_outflow: false`, use the `Spill` output slot to route it separately. No spill
 ///   node is created when the field is omitted. The shared outflow type is selected by
 ///   `outflow_node_type`, not by `spill`.
-/// - Rainfall: this is a [`pywr_core::node::InputNode`] with a `min_flow` and `max_flow` equal to
-///   the product of the surface area and the rainfall height.
-/// - Evaporation: this is an optional [`pywr_core::node::OutputNode`] with a `max_flow` equal to
-///   the product of the surface area and the evaporation level. A cost can be also added to control
-///   the node's behaviour.
-/// - Leakage: this is an optional [`pywr_core::node::OutputNode`] with a `max_flow` equal to the
-///   provided [`Metric`]'s value.
+/// - Rainfall: this is an input node with a `min_flow` and `max_flow` equal to the product of the
+///   surface area and the rainfall height.
+/// - Evaporation: this is an optional output node with a `max_flow` equal to the product of the
+///   surface area and the evaporation level. A cost can be also added to control the node's
+///   behaviour.
+/// - Leakage: this is an optional output node with a `max_flow` equal to the value of its `loss`.
 ///
 /// The internal layout with a link outflow, spill and compensation:
 #[doc = mermaid!("doc_diagrams/reservoir-spill-link.mmd")]
@@ -230,13 +234,12 @@ impl TryFrom<NodeSlot> for ReservoirOutputNodeSlot {
 ///
 /// ## Rainfall and evaporation calculation
 /// The rainfall and evaporation volumes are calculated by multiplying the reservoir current
-/// surface area by the provided heights. The area is calculated based on the [`BathymetryType`]
-/// value:
-///  - when [`BathymetryType::Interpolated`], the area is calculated using a piecewise linear
-///    interpolation with the [`pywr_core::parameters::AggregatedParameter`] of the data in
-///    [`Bathymetry`]'s `storage` and `area` fields.
-/// - when [`BathymetryType::Polynomial`], the area is calculated from the polynomial expression
-///   using the [`pywr_core::parameters::Polynomial1DParameter`].
+/// surface area by the provided heights. The area is calculated from the volume using the type of
+/// `surface_area`'s `data`:
+/// - when `"Interpolated"`, the area is calculated using a piecewise linear interpolation of the
+///   data in its `storage` and `area` fields.
+/// - when `"Polynomial"`, the area is calculated from the polynomial expression with the given
+///   coefficients.
 ///
 ///
 /// If `rainfall.use_max_area` is set to `true`, then the rainfall volume is calculated using the
@@ -249,14 +252,8 @@ impl TryFrom<NodeSlot> for ReservoirOutputNodeSlot {
 /// D [\frac{L}{T}] * A [L^2] == Q [\frac{L^3}{T}]
 /// $$
 ///
+/// # Examples
 ///
-/// # Available attributes and components
-///
-/// The enums [`ReservoirNodeAttribute`] and [`ReservoirNodeComponent`] define the available
-/// attributes and components for this node.
-///
-///
-/// # JSON Examples
 /// ## Reservoir with output outflow
 ///
 ///
@@ -271,24 +268,38 @@ impl TryFrom<NodeSlot> for ReservoirOutputNodeSlot {
 /// ```json
 #[doc = include_str!("../../tests/reservoir_with_river1.json")]
 /// ```
+///
+/// # Rust API
+///
+/// The enums [`ReservoirNodeAttribute`] and [`ReservoirNodeComponent`] define the available
+/// attributes and components for this node.
+///
+/// The surface area is defined by [`Bathymetry`] and [`BathymetryType`]. The internal nodes are
+/// [`pywr_core::node::LinkNode`]s, [`pywr_core::node::InputNode`]s and
+/// [`pywr_core::node::OutputNode`]s, and the area is calculated with a
+/// [`pywr_core::parameters::InterpolatedParameter`] or a
+/// [`pywr_core::parameters::Polynomial1DParameter`]. The rainfall and evaporation heights and the
+/// leakage loss are [`Metric`]s.
 pub struct ReservoirNode {
+    /// The reservoir's storage, with the same fields as a `StorageNode`: `max_volume`,
+    /// `min_volume`, `cost` and `initial_volume`.
     #[serde(flatten)]
     pub storage: StorageNode,
-    /// The capped compensation flow. Use `None` to omit the compensation link.
+    /// The capped compensation flow. Leave it unset to omit the compensation link.
     pub compensation: Option<Compensation>,
     /// Whether to create the spill link node. Its flow can feed the shared outflow.
     pub spill: Option<Spill>,
     /// The storage table with the relationship between storage and reservoir surface area. This must
     /// be provided for the calculations of the precipitation and evaporation volumes.
     pub surface_area: Option<Bathymetry>,
-    /// The rainfall data. Use `None` not to add the rainfall node.
+    /// The rainfall data. Leave it unset not to add the rainfall node.
     pub rainfall: Option<Rainfall>,
-    /// The evaporation data. Use `None` not to add the evaporation node.
+    /// The evaporation data. Leave it unset not to add the evaporation node.
     pub evaporation: Option<Evaporation>,
-    /// The leakage to set on the node. Use `None` not to add any loss.
+    /// The leakage to set on the node. Leave it unset not to add any loss.
     pub leakage: Option<Leakage>,
-    /// Type of shared outflow when spill or compensation feeds it. Defaults to `LinkNode`, which
-    /// exposes a `River` output slot; `OutputNode` terminates water without a `River` slot.
+    /// Type of shared outflow when spill or compensation feeds it. Defaults to `"LinkNode"`, which
+    /// exposes a `River` output slot; `"OutputNode"` terminates water without a `River` slot.
     pub outflow_node_type: Option<OutflowNodeType>,
 }
 
