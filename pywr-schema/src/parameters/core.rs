@@ -161,7 +161,7 @@ pub struct VariableSettings {
 /// ```
 ///
 #[skip_serializing_none]
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct ConstantParameter {
     /// Meta-data.
@@ -226,7 +226,7 @@ impl TryFromV1<ConstantParameterV1> for ConstantParameter {
 ///
 /// A parameter that provides a constant value for each scenario in a scenario group.
 #[skip_serializing_none]
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitMetrics, PywrVisitPaths)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitMetrics, PywrVisitPaths)]
 #[serde(deny_unknown_fields)]
 pub struct ConstantScenarioParameter {
     pub meta: NamedMeta,
@@ -292,7 +292,7 @@ impl TryFromV1<ConstantScenarioParameterV1> for ConstantScenarioParameter {
 }
 
 #[skip_serializing_none]
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct MaxParameter {
     pub meta: NamedMeta,
@@ -364,7 +364,7 @@ impl TryFromV1<MaxParameterV1> for MaxParameter {
 /// ```json
 #[doc = include_str!("doc_examples/division.json")]
 /// ```
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct DivisionParameter {
     pub meta: NamedMeta,
@@ -444,7 +444,7 @@ impl TryFromV1<DivisionParameterV1> for DivisionParameter {
 #[doc = include_str!("doc_examples/min.json")]
 /// ```
 #[skip_serializing_none]
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct MinParameter {
     pub meta: NamedMeta,
@@ -503,7 +503,7 @@ impl TryFromV1<MinParameterV1> for MinParameter {
     }
 }
 
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct NegativeParameter {
     pub meta: NamedMeta,
@@ -571,7 +571,7 @@ impl TryFromV1<NegativeParameterV1> for NegativeParameter {
 /// In January this parameter returns 2, in February 4.
 ///
 #[skip_serializing_none]
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct NegativeMaxParameter {
     pub meta: NamedMeta,
@@ -648,7 +648,7 @@ impl TryFromV1<NegativeMaxParameterV1> for NegativeMaxParameter {
 /// In January this parameter returns 1, in February 2.
 ///
 #[skip_serializing_none]
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct NegativeMinParameter {
     pub meta: NamedMeta,

@@ -75,12 +75,13 @@ impl AnyNonZero {
 /// This enum defines the possible aggregation functions that can be applied to float metrics.
 /// They are mapped to the corresponding functions in the `pywr_core::agg_funcs::AggFuncF64` enum
 /// when used in the core library.
-#[derive(Deserialize, Serialize, Debug, Clone, JsonSchema, PywrVisitAll, Display, EnumDiscriminants)]
+#[derive(Deserialize, Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll, Display, EnumDiscriminants)]
 #[serde(tag = "type", deny_unknown_fields)]
 #[strum_discriminants(derive(Display, IntoStaticStr, EnumString, EnumIter))]
 #[strum_discriminants(name(AggFuncType))]
 pub enum AggFunc {
     /// Sum of all values.
+    #[default]
     Sum,
     /// Maximum value among all values.
     Max,
@@ -145,12 +146,13 @@ impl From<AggFuncV1> for AggFunc {
 /// This enum defines the possible aggregation functions that can be applied to index metrics.
 /// They are mapped to the corresponding functions in the `pywr_core::agg_funcs::AggFuncU64` enum
 /// when used in the core library.
-#[derive(Deserialize, Serialize, Debug, Clone, JsonSchema, PywrVisitAll, Display, EnumDiscriminants)]
+#[derive(Deserialize, Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll, Display, EnumDiscriminants)]
 #[serde(tag = "type", deny_unknown_fields)]
 #[strum_discriminants(derive(Display, IntoStaticStr, EnumString, EnumIter))]
 #[strum_discriminants(name(IndexAggFuncType))]
 pub enum IndexAggFunc {
     /// Sum of all values.
+    #[default]
     Sum,
     /// Product of all values.
     Product,

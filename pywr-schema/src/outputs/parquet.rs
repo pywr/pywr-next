@@ -71,6 +71,18 @@ pub struct ParquetOutput {
     pub compression: ParquetCompression,
 }
 
+impl Default for ParquetOutput {
+    fn default() -> Self {
+        Self {
+            meta: NamedMeta::default(),
+            filename: PathBuf::default(),
+            metric_set: String::default(),
+            batch_size: NonZeroUsize::MIN,
+            compression: ParquetCompression::default(),
+        }
+    }
+}
+
 /// Written out rather than derived: a derive would walk `metric_set` as a plain `String`.
 impl VisitReferences for ParquetOutput {
     fn visit_references<F: FnMut(Reference<'_>)>(&self, visitor: &mut F) {
