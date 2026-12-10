@@ -16,7 +16,7 @@ use pywr_core::{aggregated_node::ProportionalFactorsBuilder, metric::UnresolvedM
 use pywr_schema_macros::PywrVisitAll;
 use pywr_schema_macros::skip_serializing_none;
 use pywr_v1_schema::nodes::RiverSplitWithGaugeNode as RiverSplitWithGaugeNodeV1;
-use pywr_v1_schema::parameters::ParameterValues;
+use pywr_v1_schema::parameters::{OptionalParameterValues, ParameterValue as ParameterValueV1};
 use schemars::JsonSchema;
 
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
@@ -381,10 +381,18 @@ impl TryFromV1<RiverSplitWithGaugeNodeV1> for RiverSplitWithGaugeNode {
 
 /// Try to convert ratio factors to proprtional factors.
 fn convert_factors(
-    factors: ParameterValues,
+    factors: OptionalParameterValues,
     parent_node: Option<&str>,
     conversion_data: &mut ConversionData,
 ) -> Result<Vec<Metric>, ConversionError> {
+    // Null factors leave a slot unconstrained in v1; this can not be represented with proportional factors.
+    let factors = factors
+        .into_iter()
+        .collect::<Option<Vec<ParameterValueV1>>>()
+        .ok_or_else(|| ConversionError::UnsupportedFeature {
+            feature: "Null factors in RiverSplitWithGauge nodes can not be converted to proportional factors."
+                .to_string(),
+        })?;
     let mut iter = factors.into_iter();
     if let Some(first_factor) = iter.next() {
         if let Metric::Literal { value } = first_factor.try_into_v2(parent_node, conversion_data)? {

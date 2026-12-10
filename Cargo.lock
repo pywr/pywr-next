@@ -2170,9 +2170,9 @@ dependencies = [
 
 [[package]]
 name = "pywr-v1-schema"
-version = "0.26.0"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c9f87d0c73e013dd8b3d728823c0fc35d53d77e3c9cfbaaa2afa3012798aa7e"
+checksum = "5989419aad2f06d545c4df49159982071fe79f38ba0cece3d6751aa3647bf572"
 dependencies = [
  "jiff 0.2.46",
  "pywr-v1-schema-macros",
@@ -2186,9 +2186,9 @@ dependencies = [
 
 [[package]]
 name = "pywr-v1-schema-macros"
-version = "0.26.0"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e2805ffc7b677a829d2ebb65342c7441280b1d849ef59d0bb308949acc66631"
+checksum = "8aebc66404f4cb2cac3d07dd42e9f2603d62945866fea407be6a90ad791c8cb0"
 dependencies = [
  "quote",
  "syn 3.0.10",
