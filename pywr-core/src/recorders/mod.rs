@@ -30,7 +30,7 @@ pub use arrow_stream::{
 pub use csv::{CsvLongFmtOutput, CsvLongFmtOutputBuilder, CsvLongFmtRecord, CsvWideFmtOutput, CsvWideFmtOutputBuilder};
 use float_cmp::{ApproxEq, F64Margin, approx_eq};
 #[cfg(feature = "hdf5")]
-pub use hdf::{HDF5Recorder, HDF5RecorderBuilder};
+pub use hdf::{H5ScenarioIndex, HDF5Recorder, HDF5RecorderBuilder};
 use jiff::civil::DateTime;
 pub use memory::{
     Aggregation, AggregationError, AggregationOrder, GroupedValue, GroupedValues, MemoryRecorder,

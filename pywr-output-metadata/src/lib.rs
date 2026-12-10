@@ -163,6 +163,11 @@ pub struct ScenarioMetadata {
     pub simulation_id: usize,
     /// The index of the simulated scenarios within each scenario group.
     pub simulation_indices: Vec<usize>,
+    /// The index of the scenario within each scenario group, as defined in the model's schema.
+    /// This differs from `simulation_indices` when only a subset of a group is simulated. Absent
+    /// from outputs written by versions of Pywr before it was added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_indices: Option<Vec<usize>>,
     /// The label of this scenario within each scenario group.
     pub scenario_labels: Vec<String>,
 }
@@ -308,6 +313,13 @@ mod tests {
             serde_json::from_str(r#"[{"simulation_id":0,"simulation_indices":[1],"scenario_labels":["wet"]}]"#)
                 .unwrap();
         assert_eq!(scenarios[0].scenario_labels, ["wet"]);
+        // Outputs written before `schema_indices` was added do not have it.
+        assert_eq!(scenarios[0].schema_indices, None);
+        let scenarios: Vec<ScenarioMetadata> = serde_json::from_str(
+            r#"[{"simulation_id":0,"simulation_indices":[0],"schema_indices":[2],"scenario_labels":["wet"]}]"#,
+        )
+        .unwrap();
+        assert_eq!(scenarios[0].schema_indices, Some(vec![2]));
         let groups: Vec<ScenarioGroupMetadata> = serde_json::from_str(r#"[{"name":"case","size":2}]"#).unwrap();
         assert_eq!(groups[0].size, 2);
     }
