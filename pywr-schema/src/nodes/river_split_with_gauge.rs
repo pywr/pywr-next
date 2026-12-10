@@ -22,7 +22,8 @@ use schemars::JsonSchema;
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct RiverSplit {
-    /// Proportion of flow not going via the mrf route.
+    /// Proportion of flow not going via the mrf route. The factors of all the splits must sum
+    /// to less than 1.
     pub factor: Metric,
     /// Name of the slot when connecting to this split. If not provided then the slot
     /// can be accessed by its index.
@@ -76,12 +77,12 @@ impl TryFrom<NodeSlot> for RiverSplitWithGaugeOutputNodeSlot {
 
 /// A node used to represent a proportional split above a minimum residual flow (MRF) at a gauging station.
 ///
-/// The maximum flow along each split is controlled by a factor. Internally an aggregated node
-/// is created to enforce proportional flows along the splits and bypass.
+/// Each split carries its factor of the flow not going via the mrf route, and the bypass the
+/// rest. A split's flow leaves by its own slot or continues down the river, so its factor is the
+/// most that slot can take. Internally one aggregated node relates the bypass and every split to
+/// enforce these proportions.
 ///
-/// **Note**: The behaviour of the factors is different to this in the equivalent Pywr v1.x node.
-/// Here the split factors are defined as a proportion of the flow not going via the mrf route.
-/// Whereas in Pywr v1.x the factors are defined as ratios.
+/// **Note**: In Pywr v1.x the factors are ratios instead, with the first for the river.
 ///
 #[doc = mermaid!("doc_diagrams/river-split-with-gauge.mmd")]
 ///
@@ -142,16 +143,24 @@ impl RiverSplitWithGaugeNode {
         Self::DEFAULT_COMPONENT
     }
 
-    /// Check that each split's literal `factor` is between 0 and 1, both excluded, as core's
-    /// proportional factor requires, and that no two splits share a slot name.
+    /// Check that each split's literal `factor` is between 0 and 1, both excluded, and that those
+    /// in range sum to less than 1, as core's proportional factors require. Also check that no
+    /// two splits share a slot name.
     pub fn validate(&self) -> Result<(), Vec<NodeProblem>> {
-        let mut problems: Vec<NodeProblem> = self
-            .splits
-            .iter()
-            .enumerate()
-            .filter(|(_, split)| matches!(split.factor, Metric::Literal { value } if value <= 0.0 || value >= 1.0))
-            .map(|(split, _)| NodeProblem::SplitFactorOutOfRange { split })
-            .collect();
+        let mut problems = Vec::new();
+        let mut factor_sum = 0.0;
+        for (index, split) in self.splits.iter().enumerate() {
+            if let Metric::Literal { value } = split.factor {
+                if value > 0.0 && value < 1.0 {
+                    factor_sum += value;
+                } else {
+                    problems.push(NodeProblem::SplitFactorOutOfRange { split: index });
+                }
+            }
+        }
+        if factor_sum >= 1.0 {
+            problems.push(NodeProblem::SplitFactorsSumToOneOrMore);
+        }
 
         let slot_names = self.splits.iter().filter_map(|split| split.slot_name.as_ref());
         problems.extend(duplicates(slot_names, String::as_str).into_iter().map(|(slot, count)| {
@@ -179,8 +188,8 @@ impl RiverSplitWithGaugeNode {
         UnresolvedNode::new(&self.meta.name, &format!("split-{i}"))
     }
 
-    fn split_agg_sub_name(&self, i: usize) -> UnresolvedNode {
-        UnresolvedNode::new(&self.meta.name, &format!("split-agg-{i}"))
+    fn split_agg_sub_name(&self) -> UnresolvedNode {
+        UnresolvedNode::new(&self.meta.name, "split-agg")
     }
 
     /// These connectors are used for both incoming and Output edges on the default slot.
@@ -285,23 +294,20 @@ impl RiverSplitWithGaugeNode {
             mrf_node.max_flow(value);
         }
 
-        for (i, split) in self.splits.iter().enumerate() {
-            // Each split has a link node and an aggregated node to enforce the factors
-            let split_node = pywr_core::node::NodeBuilder::link(self.split_sub_name(i));
+        if !self.splits.is_empty() {
+            // The bypass goes first, as core gives the first node 1 minus the sum of the factors.
+            let mut factors = ProportionalFactorsBuilder::default();
+            let mut agg_node = pywr_core::AggregatedNodeBuilder::new(self.split_agg_sub_name());
+            agg_node.nodes(vec![self.bypass_sub_name()]);
 
-            // Set the factors for each split
-            let mut r = ProportionalFactorsBuilder::default();
-            r.factor(split.factor.load(network, args, Some(&self.meta.name))?);
+            for (i, split) in self.splits.iter().enumerate() {
+                factors.factor(split.factor.load(network, args, Some(&self.meta.name))?);
+                agg_node.nodes(vec![self.split_sub_name(i)]);
+                network.node(pywr_core::node::NodeBuilder::link(self.split_sub_name(i)));
+            }
 
-            // The factors will be set during the `set_constraints` method
-            let mut agg_node = pywr_core::AggregatedNodeBuilder::new(self.split_agg_sub_name(i));
-            agg_node
-                .nodes(vec![self.bypass_sub_name()])
-                .nodes(vec![self.split_sub_name(i)])
-                .relationship(Box::new(r));
-
+            agg_node.relationship(Box::new(factors));
             network.agg_node(agg_node);
-            network.node(split_node);
         }
 
         network.node(mrf_node);
