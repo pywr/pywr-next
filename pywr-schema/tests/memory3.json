@@ -1,0 +1,128 @@
+{
+  "metadata": {
+    "title": "Memory outputs of flow percentiles",
+    "description": "A demand that follows a monthly profile for a year, recorded by memory outputs that give percentiles of its flow, as points of a flow duration curve.",
+    "minimum_version": "0.1"
+  },
+  "time": {
+    "start": "2021-01-01",
+    "end": "2021-12-31",
+    "timestep": {
+      "type": "Days",
+      "days": 1
+    }
+  },
+  "network": {
+    "nodes": [
+      {
+        "meta": {
+          "name": "supply1"
+        },
+        "type": "Input",
+        "max_flow": {
+          "type": "Literal",
+          "value": 100.0
+        }
+      },
+      {
+        "meta": {
+          "name": "demand1"
+        },
+        "type": "Output",
+        "max_flow": {
+          "type": "Parameter",
+          "name": "demand"
+        },
+        "cost": {
+          "type": "Literal",
+          "value": -10.0
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from_node": "supply1",
+        "to_node": "demand1"
+      }
+    ],
+    "parameters": [
+      {
+        "meta": {
+          "name": "demand"
+        },
+        "type": "MonthlyProfile",
+        "values": {
+          "type": "Literal",
+          "values": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0]
+        }
+      }
+    ],
+    "metric_sets": [
+      {
+        "meta": {
+          "name": "nodes"
+        },
+        "metrics": [
+          {
+            "type": "Node",
+            "name": "demand1"
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "meta": {
+          "name": "q95"
+        },
+        "type": "Memory",
+        "metric_set": "nodes",
+        "aggregation": {
+          "time": {
+            "type": "Percentile",
+            "q": 5.0
+          }
+        }
+      },
+      {
+        "meta": {
+          "name": "q50"
+        },
+        "type": "Memory",
+        "metric_set": "nodes",
+        "aggregation": {
+          "time": {
+            "type": "Percentile",
+            "q": 50.0
+          }
+        }
+      },
+      {
+        "meta": {
+          "name": "q10"
+        },
+        "type": "Memory",
+        "metric_set": "nodes",
+        "aggregation": {
+          "time": {
+            "type": "Percentile",
+            "q": 90.0
+          }
+        }
+      },
+      {
+        "meta": {
+          "name": "max"
+        },
+        "type": "Memory",
+        "metric_set": "nodes",
+        "aggregation": {
+          "time": {
+            "type": "Percentile",
+            "q": 100.0
+          }
+        }
+      }
+    ]
+  }
+}

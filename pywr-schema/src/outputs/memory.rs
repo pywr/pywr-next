@@ -268,7 +268,7 @@ mod tests {
     #[cfg(feature = "core")]
     use crate::FileSystem;
     use crate::ModelSchema;
-    use crate::agg_funcs::{AggFunc, AnyNonZero};
+    use crate::agg_funcs::{AggFunc, AnyNonZero, Percentile};
     use crate::outputs::Output;
     use crate::validation::{NetworkProblem, OutputProblem, ParameterProblem, ScenarioProblem};
     #[cfg(feature = "core")]
@@ -456,6 +456,72 @@ mod tests {
                 invalid("`time`"),
                 invalid("`metric`"),
                 invalid("scenario group `replicate`"),
+            ]
+        );
+    }
+
+    fn memory3_str() -> String {
+        read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/memory3.json")).expect("Failed to read memory3.json")
+    }
+
+    #[test]
+    #[cfg(feature = "core")]
+    /// Test running a model with memory outputs that give percentiles of a flow over time.
+    ///
+    /// The demand is the number of the month, 1 to 12, every day of 2021, and is always met.
+    fn test_percentile_run() {
+        let schema = ModelSchema::from_str(&memory3_str()).unwrap();
+        assert!(schema.validate().is_ok());
+
+        let model = schema
+            .create_model_builder(&FileSystem, None, None)
+            .unwrap()
+            .build()
+            .unwrap();
+        let result = model.run(&ClpSolverSettings::default()).unwrap();
+        let value = |name: &str| {
+            result
+                .network_result
+                .get(name)
+                .expect("Output not found")
+                .aggregated_value()
+                .unwrap()
+        };
+
+        // Of the 365 days sorted by flow, the 5th percentile falls in January, the 50th in July and
+        // the 90th in November.
+        assert_approx_eq!(f64, value("q95"), 1.0);
+        assert_approx_eq!(f64, value("q50"), 7.0);
+        assert_approx_eq!(f64, value("q10"), 11.0);
+        assert_approx_eq!(f64, value("max"), 12.0);
+    }
+
+    #[test]
+    /// Test that validation reports a `Percentile` `q` outside 0 to 100, and accepts its ends.
+    fn test_percentile_validation() {
+        let mut schema = ModelSchema::from_str(&memory3_str()).unwrap();
+        let percentile = |q: f64| AggFunc::Percentile(Percentile { q });
+
+        memory_output(&mut schema, "q95").aggregation.as_mut().unwrap().time = Some(percentile(0.0));
+        memory_output(&mut schema, "q50").aggregation.as_mut().unwrap().time = Some(percentile(-1.0));
+        memory_output(&mut schema, "q10").aggregation.as_mut().unwrap().metric = Some(percentile(f64::NAN));
+        memory_output(&mut schema, "max").aggregation.as_mut().unwrap().time = Some(percentile(100.5));
+
+        let error = schema.validate().unwrap_err();
+        let problems: Vec<_> = error.networks.iter().flat_map(|n| n.problems.clone()).collect();
+        let invalid = |output: &str, function: &str| NetworkProblem::InvalidOutput {
+            output: output.to_string(),
+            problem: OutputProblem::InvalidAggFunc {
+                function: function.to_string(),
+                problem: ParameterProblem::PercentileOutOfRange,
+            },
+        };
+        assert_eq!(
+            problems,
+            vec![
+                invalid("q50", "`time`"),
+                invalid("q10", "`metric`"),
+                invalid("max", "`time`"),
             ]
         );
     }
