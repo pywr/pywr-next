@@ -134,6 +134,9 @@ impl From<MetricAggFrequency> for pywr_core::recorders::AggregationFrequency {
 ///
 /// If the metric set has a child aggregator then the aggregation will be performed over the
 /// aggregated values of the child aggregator.
+///
+/// A `time_filter` limits the aggregation to some days, such as the summer months after a warm-up
+/// year (see [`TimeFilter`]).
 #[derive(Deserialize, Serialize, Debug, Clone, JsonSchema, PywrVisitPaths, PywrVisitReferences)]
 #[serde(deny_unknown_fields)]
 pub struct MetricAggregator {
@@ -143,6 +146,38 @@ pub struct MetricAggregator {
     pub func: AggFunc,
     /// Optional child aggregator.
     pub child: Option<Box<MetricAggregator>>,
+    /// Optional filter of the days whose values are aggregated. It applies to the values this
+    /// aggregator receives: those of the metrics, or those of its child aggregator.
+    pub time_filter: Option<TimeFilter>,
+}
+
+impl MetricAggregator {
+    /// Every problem with this aggregator and its children. `name` says where this aggregator is,
+    /// such as `` `aggregator` ``.
+    fn problems(&self, name: &str) -> Vec<MetricSetProblem> {
+        let mut problems: Vec<MetricSetProblem> = self
+            .func
+            .validate()
+            .err()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|problem| MetricSetProblem::InvalidAggFunc {
+                aggregator: name.to_string(),
+                problem,
+            })
+            .collect();
+
+        if let Some(time_filter) = &self.time_filter {
+            problems.extend(time_filter.problems(name));
+        }
+
+        if let Some(child) = &self.child {
+            let child_name = format!("{}.child`", name.trim_end_matches('`'));
+            problems.extend(child.problems(&child_name));
+        }
+
+        problems
+    }
 }
 
 #[cfg(feature = "core")]
@@ -150,11 +185,198 @@ impl MetricAggregator {
     fn load(&self, data_path: Option<&Path>) -> Result<pywr_core::recorders::Aggregator, SchemaError> {
         let child = self.child.as_ref().map(|a| a.load(data_path)).transpose()?;
 
-        Ok(pywr_core::recorders::Aggregator::new(
-            self.freq.map(|p| p.into()),
-            self.func.load(data_path)?,
-            child,
-        ))
+        let aggregator =
+            pywr_core::recorders::Aggregator::new(self.freq.map(|p| p.into()), self.func.load(data_path)?, child);
+
+        Ok(match &self.time_filter {
+            Some(time_filter) => aggregator.with_time_filter(time_filter.into()),
+            None => aggregator,
+        })
+    }
+}
+
+/// A day of every year, as a month and a day of the month.
+///
+/// 29 February is a day, which comes only in leap years.
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, JsonSchema, PywrVisitAll)]
+#[serde(deny_unknown_fields)]
+pub struct MonthDay {
+    /// The month, from 1 (January) to 12 (December).
+    pub month: u8,
+    /// The day of the month, from 1.
+    pub day: u8,
+}
+
+impl MonthDay {
+    /// Whether this is a day of the year: one of a leap year, so that 29 February is.
+    fn is_valid(&self) -> bool {
+        match (i8::try_from(self.month), i8::try_from(self.day)) {
+            (Ok(month), Ok(day)) => jiff::civil::Date::new(2016, month, day).is_ok(),
+            _ => false,
+        }
+    }
+}
+
+#[cfg(feature = "core")]
+impl From<MonthDay> for (i8, i8) {
+    /// Validation keeps the month and day to those of a date; a value beyond them that reaches
+    /// here is no date, and compares after every one.
+    fn from(month_day: MonthDay) -> Self {
+        (
+            i8::try_from(month_day.month).unwrap_or(i8::MAX),
+            i8::try_from(month_day.day).unwrap_or(i8::MAX),
+        )
+    }
+}
+
+/// Days, selected by a [`TimeFilter`].
+#[derive(Deserialize, Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[serde(tag = "type", deny_unknown_fields)]
+pub enum TimeFilterPeriod {
+    /// The days of the given months, from 1 (January) to 12 (December).
+    Months { months: Vec<u8> },
+    /// The ordinal days of the year from `start` to `end`, both included, from 1 to 366.
+    ///
+    /// If `start` is after `end`, the range wraps over the end of the year: a `start` of 335 and
+    /// an `end` of 59 selects December, January and February in a year that is not a leap year.
+    /// From March, the ordinal of a date in a leap year is one more than in other years.
+    DayOfYearRange { start: u16, end: u16 },
+    /// The days of every year from `start` to `end`, both included.
+    ///
+    /// If `start` is after `end`, the range wraps over the end of the year: a `start` of
+    /// 1 November and an `end` of 29 February selects November to the end of February. A range
+    /// that starts on 29 February starts on 1 March in a year that is not a leap year.
+    MonthDayRange { start: MonthDay, end: MonthDay },
+    /// The days from `start` to `end`, both included, such as a warm-up period to leave out.
+    DateRange {
+        start: jiff::civil::Date,
+        end: jiff::civil::Date,
+    },
+}
+
+/// Which days a [`MetricAggregator`] aggregates.
+///
+/// A value that covers days the filter excludes, such as one of a weekly time-step, is cut to the
+/// days it includes. A period of the aggregator that the filter leaves without values, such as a
+/// winter month of a filter of the summer months, gives no aggregated value. An aggregated value
+/// starts with the first value of its period and ends with the last, so its duration includes any
+/// days excluded between them.
+///
+/// A day is aggregated if it is in any of the `include` periods, or there are none, and in none of
+/// the `exclude` periods. For example, this aggregates the summers after a warm-up year:
+///
+/// ```json
+/// {
+///   "include": [{"type": "Months", "months": [6, 7, 8]}],
+///   "exclude": [{"type": "DateRange", "start": "2000-01-01", "end": "2000-12-31"}]
+/// }
+/// ```
+#[derive(Deserialize, Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[serde(deny_unknown_fields)]
+pub struct TimeFilter {
+    /// The days to aggregate: those in any of these periods. If there are none, every day not
+    /// excluded is aggregated.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include: Vec<TimeFilterPeriod>,
+    /// The days to leave out: those in any of these periods, whether included or not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<TimeFilterPeriod>,
+}
+
+impl TimeFilter {
+    /// Every problem with this filter, of the aggregator `aggregator`.
+    fn problems(&self, aggregator: &str) -> Vec<MetricSetProblem> {
+        let aggregator = || aggregator.to_string();
+
+        if self.include.is_empty() && self.exclude.is_empty() {
+            return vec![MetricSetProblem::NoTimeFilterPeriods {
+                aggregator: aggregator(),
+            }];
+        }
+
+        let mut problems = Vec::new();
+        for period in self.include.iter().chain(&self.exclude) {
+            match period {
+                TimeFilterPeriod::Months { months } => {
+                    if months.is_empty() {
+                        problems.push(MetricSetProblem::NoTimeFilterMonths {
+                            aggregator: aggregator(),
+                        });
+                    }
+                    problems.extend(months.iter().filter(|month| !(1..=12).contains(*month)).map(|&month| {
+                        MetricSetProblem::InvalidMonth {
+                            aggregator: aggregator(),
+                            month,
+                        }
+                    }));
+                }
+                TimeFilterPeriod::DayOfYearRange { start, end } => {
+                    problems.extend(
+                        [start, end]
+                            .into_iter()
+                            .filter(|day| !(1..=366).contains(*day))
+                            .map(|&day| MetricSetProblem::InvalidDayOfYear {
+                                aggregator: aggregator(),
+                                day,
+                            }),
+                    );
+                }
+                TimeFilterPeriod::MonthDayRange { start, end } => {
+                    problems.extend([start, end].into_iter().filter(|month_day| !month_day.is_valid()).map(
+                        |month_day| MetricSetProblem::InvalidMonthDay {
+                            aggregator: aggregator(),
+                            month: month_day.month,
+                            day: month_day.day,
+                        },
+                    ));
+                }
+                TimeFilterPeriod::DateRange { start, end } => {
+                    if start > end {
+                        problems.push(MetricSetProblem::DateRangeEndBeforeStart {
+                            aggregator: aggregator(),
+                            start: *start,
+                            end: *end,
+                        });
+                    }
+                }
+            }
+        }
+        problems
+    }
+}
+
+#[cfg(feature = "core")]
+impl From<&TimeFilterPeriod> for pywr_core::recorders::DaySelection {
+    fn from(period: &TimeFilterPeriod) -> Self {
+        // Validation keeps months to 1 to 12 and days to 1 to 366; a value beyond them that
+        // reaches here selects no days.
+        match period {
+            TimeFilterPeriod::Months { months } => {
+                Self::Months(months.iter().map(|&m| i8::try_from(m).unwrap_or(i8::MAX)).collect())
+            }
+            TimeFilterPeriod::DayOfYearRange { start, end } => Self::DayOfYearRange {
+                start: i16::try_from(*start).unwrap_or(i16::MAX),
+                end: i16::try_from(*end).unwrap_or(i16::MAX),
+            },
+            TimeFilterPeriod::MonthDayRange { start, end } => Self::MonthDayRange {
+                start: (*start).into(),
+                end: (*end).into(),
+            },
+            TimeFilterPeriod::DateRange { start, end } => Self::DateRange {
+                start: *start,
+                end: *end,
+            },
+        }
+    }
+}
+
+#[cfg(feature = "core")]
+impl From<&TimeFilter> for pywr_core::recorders::TimeFilter {
+    fn from(filter: &TimeFilter) -> Self {
+        Self::new(
+            filter.include.iter().map(Into::into).collect(),
+            filter.exclude.iter().map(Into::into).collect(),
+        )
     }
 }
 
@@ -310,6 +532,11 @@ impl MetricSet {
             .enumerate()
             .filter(|(_, metric)| matches!(metric, Metric::Literal { .. }))
             .map(|(index, _)| MetricSetProblem::Literal { index })
+            .chain(
+                self.aggregator
+                    .iter()
+                    .flat_map(|aggregator| aggregator.problems("`aggregator`")),
+            )
             .collect();
 
         if problems.is_empty() { Ok(()) } else { Err(problems) }
@@ -414,8 +641,150 @@ impl MetricSet {
 #[cfg(test)]
 mod tests {
     use super::MetricSet;
-    use crate::validation::MetricSetProblem::Literal;
+    use crate::validation::MetricSetProblem::{
+        DateRangeEndBeforeStart, InvalidAggFunc, InvalidDayOfYear, InvalidMonth, InvalidMonthDay, Literal,
+        NoTimeFilterMonths, NoTimeFilterPeriods,
+    };
+    use crate::validation::ParameterProblem;
+    #[cfg(feature = "core")]
+    use crate::{FileSystem, ModelSchema};
+    #[cfg(feature = "core")]
+    use float_cmp::assert_approx_eq;
+    #[cfg(feature = "core")]
+    use pywr_core::solvers::ClpSolverSettings;
     use serde_json::json;
+    #[cfg(feature = "core")]
+    use std::str::FromStr;
+
+    #[test]
+    #[cfg(feature = "core")]
+    /// Test running a model with metric sets whose aggregators filter the days of the year.
+    ///
+    /// The demand is the number of the month, 1 to 12, every day of 2021, and is always met.
+    fn test_time_filter_run() {
+        let data = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/time-filter1.json")).unwrap();
+        let schema = ModelSchema::from_str(&data).unwrap();
+        assert!(schema.validate().is_ok());
+
+        let model = schema
+            .create_model_builder(&FileSystem, None, None)
+            .unwrap()
+            .build()
+            .unwrap();
+        let result = model.run(&ClpSolverSettings::default()).unwrap();
+        let value = |name: &str| {
+            result
+                .network_result
+                .get(name)
+                .expect("Output not found")
+                .aggregated_value()
+                .unwrap()
+        };
+
+        // June, July and August, weighted by their days.
+        assert_approx_eq!(f64, value("summer-mean"), (30.0 * 6.0 + 31.0 * 7.0 + 31.0 * 8.0) / 92.0);
+        // Days 335 to 31: December and January.
+        assert_approx_eq!(f64, value("winter-mean"), 6.5);
+        // Every day of the year but the 92 of the summer.
+        assert_approx_eq!(f64, value("annual-count-not-summer"), 273.0);
+        // 15 June to 15 September: 16, 31, 31 and 15 days of months 6 to 9.
+        assert_approx_eq!(
+            f64,
+            value("mid-summer-mean"),
+            (16.0 * 6.0 + 31.0 * 7.0 + 31.0 * 8.0 + 15.0 * 9.0) / 93.0
+        );
+        // January to March left out, so April is the lowest.
+        assert_approx_eq!(f64, value("min-after-warm-up"), 4.0);
+        // The summer months, but not those before July: July and August.
+        assert_approx_eq!(f64, value("summer-mean-after-warm-up"), 7.5);
+    }
+
+    /// [`MetricSet::validate`] should report each problem of the aggregators' time filters and
+    /// functions, naming the aggregator.
+    #[test]
+    fn test_validate_aggregator() {
+        let metric_set = |aggregator: serde_json::Value| -> MetricSet {
+            serde_json::from_value(json!({
+                "meta": { "name": "outputs" },
+                "metrics": [{ "type": "Node", "name": "supply" }],
+                "aggregator": aggregator
+            }))
+            .unwrap()
+        };
+        let aggregator = |name: &str| name.to_string();
+
+        let valid = metric_set(json!({
+            "func": { "type": "Sum" },
+            "time_filter": { "exclude": [
+                { "type": "Months", "months": [1, 12] },
+                { "type": "DayOfYearRange", "start": 366, "end": 1 },
+                { "type": "MonthDayRange", "start": { "month": 11, "day": 1 }, "end": { "month": 2, "day": 29 } },
+                { "type": "DateRange", "start": "2000-01-01", "end": "2000-01-01" }
+            ]}
+        }));
+        assert_eq!(valid.validate(), Ok(()));
+
+        let invalid = metric_set(json!({
+            "func": { "type": "Sum" },
+            "time_filter": { "include": [
+                { "type": "Months", "months": [0, 6, 13] },
+                { "type": "Months", "months": [] },
+                { "type": "DayOfYearRange", "start": 0, "end": 367 },
+                { "type": "MonthDayRange", "start": { "month": 4, "day": 31 }, "end": { "month": 13, "day": 1 } },
+                { "type": "DateRange", "start": "2001-01-01", "end": "2000-12-31" }
+            ]},
+            "child": {
+                "func": { "type": "AnyNonZero", "tolerance": -1.0 },
+                "time_filter": {}
+            }
+        }));
+        assert_eq!(
+            invalid.validate(),
+            Err(vec![
+                InvalidMonth {
+                    aggregator: aggregator("`aggregator`"),
+                    month: 0
+                },
+                InvalidMonth {
+                    aggregator: aggregator("`aggregator`"),
+                    month: 13
+                },
+                NoTimeFilterMonths {
+                    aggregator: aggregator("`aggregator`")
+                },
+                InvalidDayOfYear {
+                    aggregator: aggregator("`aggregator`"),
+                    day: 0
+                },
+                InvalidDayOfYear {
+                    aggregator: aggregator("`aggregator`"),
+                    day: 367
+                },
+                InvalidMonthDay {
+                    aggregator: aggregator("`aggregator`"),
+                    month: 4,
+                    day: 31
+                },
+                InvalidMonthDay {
+                    aggregator: aggregator("`aggregator`"),
+                    month: 13,
+                    day: 1
+                },
+                DateRangeEndBeforeStart {
+                    aggregator: aggregator("`aggregator`"),
+                    start: jiff::civil::date(2001, 1, 1),
+                    end: jiff::civil::date(2000, 12, 31)
+                },
+                InvalidAggFunc {
+                    aggregator: aggregator("`aggregator.child`"),
+                    problem: ParameterProblem::NegativeTolerance
+                },
+                NoTimeFilterPeriods {
+                    aggregator: aggregator("`aggregator.child`")
+                },
+            ])
+        );
+    }
 
     /// [`MetricSet::validate`] should refuse each literal in `metrics`, by its index.
     #[test]

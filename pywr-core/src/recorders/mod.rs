@@ -22,7 +22,7 @@ use crate::recorders::hdf::Hdf5Error;
 use crate::scenario::ScenarioIndex;
 use crate::state::State;
 use crate::timestep::Timestep;
-pub use aggregator::{AggregationFrequency, Aggregator, PeriodValue};
+pub use aggregator::{AggregationFrequency, Aggregator, DaySelection, PeriodValue, TimeFilter};
 pub use arrow_batch::MetricSetBatchError;
 pub use arrow_stream::{
     ArrowStreamCommit, ArrowStreamError, ArrowStreamOutput, ArrowStreamOutputBuilder, ArrowStreamSink,

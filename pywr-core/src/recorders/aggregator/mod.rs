@@ -4,6 +4,10 @@ use jiff::ToSpan;
 use jiff::civil::DateTime;
 use std::num::NonZeroI64;
 
+mod time_filter;
+
+pub use time_filter::{DaySelection, TimeFilter};
+
 #[derive(Clone, Debug)]
 pub enum AggregationFrequency {
     Monthly,
@@ -103,9 +107,14 @@ impl PeriodicAggregatorState {
             } else {
                 // New value is part of a different period (assume the next one).
 
-                // Calculate the aggregated value of the previous period.
+                // Calculate the aggregated value of the previous period, which ends with its last
+                // value. That is the start of the new value, unless a time filter left a gap.
                 let agg_period = if let Some(agg_value) = agg_func.calc_period_values(current_values) {
-                    let agg_duration = value.start.duration_since(current_period_start);
+                    let current_period_end = current_values
+                        .last()
+                        .expect("Aggregation state contains no values when at least one is expected.")
+                        .end();
+                    let agg_duration = current_period_end.duration_since(current_period_start);
                     Some(PeriodValue::new(current_period_start, agg_duration.into(), agg_value))
                 } else {
                     None
@@ -166,6 +175,7 @@ impl PeriodicAggregatorState {
 struct PeriodicAggregator {
     frequency: Option<AggregationFrequency>,
     function: AggFuncF64,
+    time_filter: Option<TimeFilter>,
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -234,6 +244,32 @@ impl PeriodicAggregator {
         current_state: &mut PeriodicAggregatorState,
         value: PeriodValue<f64>,
     ) -> Option<PeriodValue<f64>> {
+        match &self.time_filter {
+            None => self.process_included_value(current_state, value),
+            Some(filter) => {
+                let mut agg_value = None;
+                for part in filter.filter_value(value) {
+                    let av = self.process_included_value(current_state, part);
+                    if av.is_some() {
+                        if agg_value.is_some() {
+                            panic!(
+                                "Multiple aggregated values yielded from aggregator. This indicates that the given value spans multiple aggregation periods which is not supported."
+                            )
+                        }
+                        agg_value = av;
+                    }
+                }
+                agg_value
+            }
+        }
+    }
+
+    /// Append a value that the time filter, if any, includes.
+    fn process_included_value(
+        &self,
+        current_state: &mut PeriodicAggregatorState,
+        value: PeriodValue<f64>,
+    ) -> Option<PeriodValue<f64>> {
         // Split the given period into separate periods that align with the aggregation period.
         let mut agg_value = None;
 
@@ -278,9 +314,25 @@ impl Aggregator {
             agg: PeriodicAggregator {
                 frequency: period,
                 function,
+                time_filter: None,
             },
             child: child.map(Box::new),
         }
+    }
+
+    /// Aggregate only the values on the days `time_filter` includes.
+    ///
+    /// The filter applies to the values this aggregator receives: those of the metrics, or the
+    /// aggregated values of its child aggregator, if it has one. A value that covers days the
+    /// filter excludes is cut to the days it includes (see [`TimeFilter::filter_value`]).
+    ///
+    /// A period that the filter leaves without values gives no aggregated value. An aggregated
+    /// value starts with the first value of its period and ends with the last, so its duration
+    /// includes any days excluded between them. A `Days` period starts with its first value, so
+    /// periods start again after a gap.
+    pub fn with_time_filter(mut self, time_filter: TimeFilter) -> Self {
+        self.agg.time_filter = Some(time_filter);
+        self
     }
 
     pub fn setup(&self) -> AggregatorState {
@@ -337,7 +389,10 @@ impl Aggregator {
 
 #[cfg(test)]
 mod tests {
-    use super::{AggFuncF64, AggregationFrequency, Aggregator, PeriodicAggregator, PeriodicAggregatorState};
+    use super::{
+        AggFuncF64, AggregationFrequency, Aggregator, DaySelection, PeriodicAggregator, PeriodicAggregatorState,
+        TimeFilter,
+    };
     use crate::recorders::aggregator::PeriodValue;
     use crate::timestep::PywrDuration;
     use float_cmp::assert_approx_eq;
@@ -349,6 +404,7 @@ mod tests {
         let agg = PeriodicAggregator {
             frequency: Some(AggregationFrequency::Monthly),
             function: AggFuncF64::Sum,
+            time_filter: None,
         };
 
         let mut state = PeriodicAggregatorState::default();
@@ -375,11 +431,13 @@ mod tests {
         let model_agg = PeriodicAggregator {
             frequency: None,
             function: AggFuncF64::Max,
+            time_filter: None,
         };
 
         let annual_agg = PeriodicAggregator {
             frequency: Some(AggregationFrequency::Annual),
             function: AggFuncF64::Min,
+            time_filter: None,
         };
 
         // Setup an aggregator to calculate the max of the annual minimum values
@@ -407,6 +465,91 @@ mod tests {
         } else {
             panic!("Final value is None!")
         }
+    }
+
+    /// Daily values from 2021 to 2022, each the number of its month.
+    fn daily_month_values() -> Vec<PeriodValue<f64>> {
+        let mut values = Vec::new();
+        let mut day = date(2021, 1, 1).at(0, 0, 0, 0);
+        while day < date(2023, 1, 1).at(0, 0, 0, 0) {
+            values.push(PeriodValue::new(day, PywrDuration::from_days(1), day.month() as f64));
+            day += 1.days();
+        }
+        values
+    }
+
+    /// Append `values` to `aggregator`, returning every aggregated value and then the final one.
+    fn run_aggregator(aggregator: &Aggregator, values: &[PeriodValue<f64>]) -> Vec<PeriodValue<f64>> {
+        let mut state = aggregator.default_state();
+        let mut agg_values: Vec<_> = values
+            .iter()
+            .filter_map(|value| aggregator.append_value(&mut state, *value))
+            .collect();
+        agg_values.extend(aggregator.finalise(&mut state));
+        agg_values
+    }
+
+    #[test]
+    /// An annual count that leaves out the summer months, as v1's
+    /// `AnnualCountIndexThresholdRecorder` can.
+    fn test_time_filter_annual_count() {
+        let aggregator = Aggregator::new(
+            Some(AggregationFrequency::Annual),
+            AggFuncF64::CountFunc { func: |v| v >= 5.0 },
+            None,
+        )
+        .with_time_filter(TimeFilter::exclude(vec![DaySelection::Months(vec![6, 7, 8])]));
+
+        let agg_values = run_aggregator(&aggregator, &daily_month_values());
+
+        // May and September to December: 31 + 30 + 31 + 30 + 31 days, in each year.
+        let counts: Vec<f64> = agg_values.iter().map(|v| v.value).collect();
+        assert_eq!(counts, vec![153.0, 153.0]);
+        assert_eq!(agg_values[0].start, date(2021, 1, 1).at(0, 0, 0, 0));
+        assert_eq!(agg_values[0].end(), date(2022, 1, 1).at(0, 0, 0, 0));
+    }
+
+    #[test]
+    /// Monthly values of only the summer months: their periods end with their last value, not
+    /// with the next value after the gap.
+    fn test_time_filter_period_durations() {
+        let aggregator = Aggregator::new(Some(AggregationFrequency::Monthly), AggFuncF64::Mean, None)
+            .with_time_filter(TimeFilter::include(vec![DaySelection::Months(vec![6, 7, 8])]));
+
+        let agg_values = run_aggregator(&aggregator, &daily_month_values());
+
+        let means: Vec<f64> = agg_values.iter().map(|v| v.value).collect();
+        assert_eq!(means, vec![6.0, 7.0, 8.0, 6.0, 7.0, 8.0]);
+
+        // The August of 2021 ends on 1 September, although the next value is in June 2022.
+        assert_eq!(agg_values[2].start, date(2021, 8, 1).at(0, 0, 0, 0));
+        assert_eq!(agg_values[2].end(), date(2021, 9, 1).at(0, 0, 0, 0));
+    }
+
+    #[test]
+    /// A filter on a parent aggregator applies to the aggregated values of its child.
+    fn test_time_filter_on_parent() {
+        let monthly = Aggregator::new(Some(AggregationFrequency::Monthly), AggFuncF64::Mean, None);
+        let aggregator =
+            Aggregator::new(None, AggFuncF64::Max, Some(monthly)).with_time_filter(TimeFilter::include(vec![
+                DaySelection::DayOfYearRange { start: 1, end: 120 },
+            ]));
+
+        let agg_values = run_aggregator(&aggregator, &daily_month_values());
+
+        // Day 120 is 30 April, so the monthly means of January to April are kept.
+        assert_eq!(agg_values.len(), 1);
+        assert_approx_eq!(f64, agg_values[0].value, 4.0);
+    }
+
+    #[test]
+    /// A filter that excludes every value gives no aggregated value.
+    fn test_time_filter_excludes_everything() {
+        let aggregator = Aggregator::new(Some(AggregationFrequency::Annual), AggFuncF64::Sum, None).with_time_filter(
+            TimeFilter::new(vec![DaySelection::Months(vec![6])], vec![DaySelection::Months(vec![6])]),
+        );
+
+        assert!(run_aggregator(&aggregator, &daily_month_values()).is_empty());
     }
 
     #[test]
