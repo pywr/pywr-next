@@ -37,8 +37,39 @@ pub enum AggFuncF64 {
     AnyNonZero {
         tolerance: f64,
     },
+    /// The `q`-th percentile of the values, with `q` from 0 to 100.
+    ///
+    /// Between two values the percentile is interpolated linearly, as numpy's `percentile` does
+    /// by default. Each value counts once, whatever the length of its time-step. The percentile
+    /// of values that include a NaN, or of no values, is NaN.
+    Percentile {
+        q: f64,
+    },
     #[cfg(feature = "pyo3")]
     Python(PyAggFunc),
+}
+
+/// The `q`-th percentile (0 to 100) of `values`, interpolated linearly between the two closest
+/// ranks. `values` is reordered. The result is NaN if `values` is empty or holds a NaN.
+fn percentile(values: &mut [f64], q: f64) -> f64 {
+    if values.is_empty() || values.iter().any(|v| v.is_nan()) {
+        return f64::NAN;
+    }
+
+    let rank = (values.len() - 1) as f64 * (q / 100.0).clamp(0.0, 1.0);
+    let lower = rank.floor() as usize;
+    let fraction = rank - lower as f64;
+
+    let (_, &mut lower_value, above) = values.select_nth_unstable_by(lower, f64::total_cmp);
+
+    if fraction == 0.0 {
+        return lower_value;
+    }
+
+    // The next value by rank is the smallest of those above the lower one.
+    let upper_value = above.iter().copied().min_by(f64::total_cmp).unwrap_or(lower_value);
+
+    lower_value + fraction * (upper_value - lower_value)
 }
 
 impl AggFuncF64 {
@@ -76,6 +107,14 @@ impl AggFuncF64 {
             Self::AnyNonZero { tolerance } => {
                 let any = values.iter().any(|v| v.value.abs() > *tolerance);
                 Some(any as u8 as f64)
+            }
+            Self::Percentile { q } => {
+                if values.is_empty() {
+                    None
+                } else {
+                    let mut vals: Vec<f64> = values.iter().map(|v| v.value).collect();
+                    Some(percentile(&mut vals, *q))
+                }
             }
             #[cfg(feature = "pyo3")]
             Self::Python(py_func) => {
@@ -129,6 +168,10 @@ impl AggFuncF64 {
             Self::AnyNonZero { tolerance } => {
                 let any = values.into_iter().any(|&v| v.abs() > *tolerance);
                 any as u8 as f64
+            }
+            Self::Percentile { q } => {
+                let mut vals: Vec<f64> = values.into_iter().copied().collect();
+                percentile(&mut vals, *q)
             }
             #[cfg(feature = "pyo3")]
             Self::Python(py_func) => {
@@ -247,6 +290,64 @@ mod tests {
             .calc_iter_f64(&[1e-7, 0.0, 0.0])
             .unwrap();
         assert_approx_eq!(f64, result, 0.0);
+    }
+
+    #[test]
+    fn test_f64_percentile() {
+        // Expected values from numpy.percentile (linear interpolation).
+        let values = [7.0, 1.0, 3.0, 9.0, 5.0, 2.0];
+        let cases = [
+            (0.0, 1.0),
+            (5.0, 1.25),
+            (25.0, 2.25),
+            (50.0, 4.0),
+            (95.0, 8.5),
+            (100.0, 9.0),
+        ];
+        for (q, expected) in cases {
+            let result = AggFuncF64::Percentile { q }.calc_iter_f64(&values).unwrap();
+            assert_approx_eq!(f64, result, expected);
+        }
+    }
+
+    #[test]
+    fn test_f64_percentile_single_and_repeated() {
+        let result = AggFuncF64::Percentile { q: 30.0 }.calc_iter_f64(&[4.0]).unwrap();
+        assert_approx_eq!(f64, result, 4.0);
+
+        let result = AggFuncF64::Percentile { q: 50.0 }
+            .calc_iter_f64(&[2.0, 2.0, 2.0, 1.0])
+            .unwrap();
+        assert_approx_eq!(f64, result, 2.0);
+    }
+
+    #[test]
+    fn test_f64_percentile_nan_and_empty() {
+        let result = AggFuncF64::Percentile { q: 50.0 }
+            .calc_iter_f64(&[1.0, f64::NAN, 3.0])
+            .unwrap();
+        assert!(result.is_nan());
+
+        let result = AggFuncF64::Percentile { q: 50.0 }.calc_iter_f64(&[]).unwrap();
+        assert!(result.is_nan());
+    }
+
+    #[test]
+    fn test_f64_percentile_period_values() {
+        use crate::recorders::PeriodValue;
+        use crate::timestep::PywrDuration;
+        use jiff::civil::date;
+
+        let start = date(2023, 1, 1).at(0, 0, 0, 0);
+        let values: Vec<_> = [10.0, 40.0, 20.0, 30.0]
+            .into_iter()
+            .map(|v| PeriodValue::new(start, PywrDuration::from_days(1), v))
+            .collect();
+
+        let result = AggFuncF64::Percentile { q: 50.0 }.calc_period_values(&values).unwrap();
+        assert_approx_eq!(f64, result, 25.0);
+
+        assert!(AggFuncF64::Percentile { q: 50.0 }.calc_period_values(&[]).is_none());
     }
 
     #[test]
