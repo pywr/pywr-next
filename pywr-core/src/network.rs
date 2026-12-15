@@ -1206,39 +1206,40 @@ impl Network {
         Ok(())
     }
 
-    /// Get an [`Edge`] from an edge's index
+    /// Get an [`Edge`] from its index.
     pub fn get_edge(&self, index: &EdgeIndex) -> Option<&Edge> {
         self.edges.get(index.0)
     }
 
-    /// Get an [`EdgeIndex`] from connecting node indices.
+    /// Get the [`EdgeIndex`] of the edge from `from_node_index` to `to_node_index`.
     pub fn get_edge_index(&self, from_node_index: NodeIndex, to_node_index: NodeIndex) -> Option<EdgeIndex> {
         self.edges
             .iter()
             .find(|edge| edge.from_node_index == from_node_index && edge.to_node_index == to_node_index)
             .map(|edge| edge.index())
     }
-    /// Get a Node from a node's name
+
+    /// Get the [`NodeIndex`] of a node from its name and sub-name.
     pub fn get_node_index_by_name(&self, name: &str, sub_name: &str) -> Option<NodeIndex> {
         self.get_node_by_name(name, sub_name).map(|n| n.index())
     }
 
-    /// Get a Node from a node's index
+    /// Get a [`Node`] from its index.
     pub fn get_node(&self, index: &NodeIndex) -> Option<&Node> {
         self.nodes.get(*index.deref())
     }
 
-    /// Get a Node from a node's index
+    /// Get a mutable reference to a [`Node`] from its index.
     pub fn get_node_mut(&mut self, index: &NodeIndex) -> Option<&mut Node> {
         self.nodes.get_mut(*index.deref())
     }
 
-    /// Get a Node from a node's name
+    /// Get a [`Node`] from its name and sub-name.
     pub fn get_node_by_name(&self, name: &str, sub_name: &str) -> Option<&Node> {
         self.nodes.iter().find(|&n| n.full_name() == (name, sub_name))
     }
 
-    /// Get a NodeIndex from a node's name
+    /// Get a mutable reference to a [`Node`] from its name and sub-name.
     pub fn get_mut_node_by_name(&mut self, name: &str, sub_name: &str) -> Option<&mut Node> {
         self.nodes.iter_mut().find(|n| n.full_name() == (name, sub_name))
     }
@@ -1248,37 +1249,39 @@ impl Network {
         self.aggregated_nodes.get(index.0)
     }
 
-    /// Get a `AggregatedNode` from a node's name
+    /// Get an [`AggregatedNode`] from its name and sub-name.
     pub fn get_aggregated_node_by_name(&self, name: &str, sub_name: &str) -> Option<&AggregatedNode> {
         self.aggregated_nodes
             .iter()
             .find(|&n| n.full_name() == (name, sub_name))
     }
 
+    /// Get a mutable reference to an [`AggregatedNode`] from its name and sub-name.
     pub fn get_mut_aggregated_node_by_name(&mut self, name: &str, sub_name: &str) -> Option<&mut AggregatedNode> {
         self.aggregated_nodes
             .iter_mut()
             .find(|n| n.full_name() == (name, sub_name))
     }
 
-    /// Get a `AggregatedNodeIndex` from a node's name
+    /// Get the [`AggregatedNodeIndex`] of an aggregated node from its name and sub-name.
     pub fn get_aggregated_node_index_by_name(&self, name: &str, sub_name: &str) -> Option<AggregatedNodeIndex> {
         self.get_aggregated_node_by_name(name, sub_name).map(|n| n.index())
     }
 
-    /// Get a `&AggregatedStorageNode` from a node's name
+    /// Get an [`AggregatedStorageNode`] from its index.
     pub fn get_aggregated_storage_node(&self, index: AggregatedStorageNodeIndex) -> Option<&AggregatedStorageNode> {
         self.aggregated_storage_nodes.get(index.0)
     }
 
-    /// Get a `&AggregatedStorageNode` from a node's name
+    /// Get an [`AggregatedStorageNode`] from its name and sub-name.
     pub fn get_aggregated_storage_node_by_name(&self, name: &str, sub_name: &str) -> Option<&AggregatedStorageNode> {
         self.aggregated_storage_nodes
             .iter()
             .find(|&n| n.full_name() == (name, sub_name))
     }
 
-    /// Get a `AggregatedStorageNodeIndex` from a node's name
+    /// Get the [`AggregatedStorageNodeIndex`] of an aggregated storage node from its name and
+    /// sub-name.
     pub fn get_aggregated_storage_node_index_by_name(
         &self,
         name: &str,
@@ -1288,6 +1291,7 @@ impl Network {
             .map(|n| n.index())
     }
 
+    /// Get a mutable reference to an [`AggregatedStorageNode`] from its name and sub-name.
     pub fn get_mut_aggregated_storage_node_by_name(
         &mut self,
         name: &str,
@@ -1298,19 +1302,19 @@ impl Network {
             .find(|n| n.full_name() == (name, sub_name))
     }
 
-    /// Get a `VirtualStorageNode` from a node's name
+    /// Get a [`VirtualStorageNode`] from its index.
     pub fn get_virtual_storage_node(&self, index: &VirtualStorageIndex) -> Option<&VirtualStorageNode> {
         self.virtual_storage_nodes.get(index.0)
     }
 
-    /// Get a `VirtualStorageNode` from a node's name
+    /// Get a [`VirtualStorageNode`] from its name and sub-name.
     pub fn get_virtual_storage_node_by_name(&self, name: &str, sub_name: &str) -> Option<&VirtualStorageNode> {
         self.virtual_storage_nodes
             .iter()
             .find(|&n| n.full_name() == (name, sub_name))
     }
 
-    /// Get a `VirtualStorageNode` from a node's name
+    /// Get a mutable reference to a [`VirtualStorageNode`] from its name and sub-name.
     pub fn get_mut_virtual_storage_node_by_name(
         &mut self,
         name: &str,
@@ -1321,56 +1325,57 @@ impl Network {
             .find(|n| n.full_name() == (name, sub_name))
     }
 
-    /// Get a `VirtualStorageNode` from a node's name
+    /// Get the [`VirtualStorageIndex`] of a virtual storage node from its name and sub-name.
     pub fn get_virtual_storage_node_index_by_name(&self, name: &str, sub_name: &str) -> Option<VirtualStorageIndex> {
         self.get_virtual_storage_node_by_name(name, sub_name).map(|n| n.index())
     }
 
-    /// Get a `Parameter` from a parameter's name
+    /// Get a float parameter from its index.
     pub fn get_parameter(&self, index: ParameterIndex<f64>) -> Option<&dyn parameters::Parameter> {
         self.parameters.get_f64(index)
     }
 
-    /// Get a `Parameter` from a parameter's name
+    /// Get a float parameter from its name.
     pub fn get_parameter_by_name(&self, name: &ParameterName) -> Option<&dyn parameters::Parameter> {
         self.parameters.get_f64_by_name(name)
     }
 
-    /// Get a `ParameterIndex` from a parameter's name
+    /// Get the [`ParameterIndex<f64>`] of a float parameter from its name.
     pub fn get_parameter_index_by_name(&self, name: &ParameterName) -> Option<ParameterIndex<f64>> {
         self.parameters.get_f64_index_by_name(name)
     }
 
-    /// Get a `Parameter<usize>` from its index.
+    /// Get an index parameter from its index.
     pub fn get_index_parameter(&self, index: ParameterIndex<u64>) -> Option<&dyn parameters::Parameter> {
         self.parameters.get_u64(index)
     }
 
-    /// Get a `IndexParameter` from a parameter's name
+    /// Get an index parameter from its name.
     pub fn get_index_parameter_by_name(&self, name: &ParameterName) -> Option<&dyn parameters::Parameter> {
         self.parameters.get_u64_by_name(name)
     }
 
-    /// Get a `IndexParameterIndex` from a parameter's name
+    /// Get the [`ParameterIndex<u64>`] of an index parameter from its name.
     pub fn get_index_parameter_index_by_name(&self, name: &ParameterName) -> Option<ParameterIndex<u64>> {
         self.parameters.get_u64_index_by_name(name)
     }
 
-    /// Get a `MultiValueParameterIndex` from a parameter's name
+    /// Get a multi-valued parameter from its index.
     pub fn get_multi_valued_parameter(&self, index: &ParameterIndex<MultiValue>) -> Option<&dyn parameters::Parameter> {
         self.parameters.get_multi(index)
     }
 
-    /// Get a `MultiValueParameterIndex` from a parameter's name
+    /// Get the [`ParameterIndex<MultiValue>`] of a multi-valued parameter from its name.
     pub fn get_multi_valued_parameter_index_by_name(&self, name: &ParameterName) -> Option<ParameterIndex<MultiValue>> {
         self.parameters.get_multi_index_by_name(name)
     }
 
-    /// Get a `RecorderIndex` from a recorder's name
+    /// Get a recorder from its name.
     pub fn get_recorder_by_name(&self, name: &str) -> Option<&dyn recorders::Recorder> {
         self.recorders.iter().find(|r| r.name() == name).map(|r| r.as_ref())
     }
 
+    /// Get the [`RecorderIndex`] of a recorder from its name.
     pub fn get_recorder_index_by_name(&self, name: &str) -> Option<RecorderIndex> {
         self.recorders
             .iter()
@@ -1394,7 +1399,7 @@ impl Network {
         self.metric_sets.get(*index)
     }
 
-    /// Get a ['MetricSet'] by its name.
+    /// Get a [`MetricSet`] from its name.
     pub fn get_metric_set_by_name(&self, name: &str) -> Result<&MetricSet, NetworkError> {
         self.metric_sets
             .iter()
@@ -1402,7 +1407,7 @@ impl Network {
             .ok_or(NetworkError::MetricSetNotFound(name.to_string()))
     }
 
-    /// Get a ['MetricSetIndex'] by its name.
+    /// Get the [`MetricSetIndex`] of a metric set from its name.
     pub fn get_metric_set_index_by_name(&self, name: &str) -> Result<MetricSetIndex, NetworkError> {
         match self.metric_sets.iter().position(|m| m.name() == name) {
             Some(idx) => Ok(MetricSetIndex::new(idx)),
