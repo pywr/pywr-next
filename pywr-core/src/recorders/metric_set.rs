@@ -1,7 +1,7 @@
 use crate::metric::{MetricConsumerPhase, MetricF64, MetricF64Error, MetricF64ResolutionError, UnresolvedMetricF64};
 use crate::network::{Network, ResolutionMaps};
 use crate::node::{CoreNodeAttribute, Node, UnresolvedNode};
-use crate::recorders::aggregator::{Aggregator, AggregatorState, PeriodValue};
+use crate::recorders::aggregator::{Aggregator, AggregatorError, AggregatorState, PeriodValue};
 use crate::scenario::ScenarioIndex;
 use crate::state::State;
 use crate::timestep::Timestep;
@@ -97,6 +97,22 @@ pub enum MetricSetSaveError {
     MetricF64Error(#[from] MetricF64Error),
     #[error("Metric set `{name}` has an aggregator, but its state was set up without one.")]
     AggregationStateMissing { name: String },
+    #[error("Error aggregating metric set `{name}`.")]
+    Aggregator {
+        name: String,
+        #[source]
+        source: AggregatorError,
+    },
+}
+
+#[derive(Error, Debug)]
+pub enum MetricSetFinaliseError {
+    #[error("Error aggregating metric set `{name}`.")]
+    Aggregator {
+        name: String,
+        #[source]
+        source: AggregatorError,
+    },
 }
 
 /// A set of metrics with an optional aggregator
@@ -161,7 +177,13 @@ impl MetricSet {
             // Use a for loop instead of using an iterator because we need to execute the
             // `append_value` method on all aggregators.
             for (value, current_state) in values.iter().zip(aggregation_states.iter_mut()) {
-                if let Some(agg_value) = aggregator.append_value(current_state, *value) {
+                let agg_value = aggregator.append_value(current_state, *value).map_err(|source| {
+                    MetricSetSaveError::Aggregator {
+                        name: self.name.clone(),
+                        source,
+                    }
+                })?;
+                if let Some(agg_value) = agg_value {
                     agg_values.push(agg_value);
                 }
             }
@@ -184,7 +206,7 @@ impl MetricSet {
         Ok(())
     }
 
-    pub fn finalise(&self, internal_state: &mut MetricSetState) {
+    pub fn finalise(&self, internal_state: &mut MetricSetState) -> Result<(), MetricSetFinaliseError> {
         if let Some(aggregator) = &self.aggregator {
             let aggregation_states = internal_state
                 .aggregation_states
@@ -194,12 +216,18 @@ impl MetricSet {
             let final_values = aggregation_states
                 .iter_mut()
                 .map(|current_state| aggregator.finalise(current_state))
-                .collect::<Option<Vec<_>>>();
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|source| MetricSetFinaliseError::Aggregator {
+                    name: self.name.clone(),
+                    source,
+                })?;
 
-            internal_state.current_values = final_values;
+            internal_state.current_values = final_values.into_iter().collect::<Option<Vec<_>>>();
         } else {
             internal_state.current_values = None;
         }
+
+        Ok(())
     }
 }
 
