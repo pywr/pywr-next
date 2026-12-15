@@ -385,6 +385,9 @@ impl std::fmt::Display for Owner<'_> {
 ///
 /// For the element holding each reference, use
 /// [`NetworkSchema::visit_owned_references`](crate::NetworkSchema::visit_owned_references).
+/// For a multi-network model, use
+/// [`MultiNetworkModelSchema::visit_network_references`](crate::MultiNetworkModelSchema::visit_network_references),
+/// which also gives the network each reference resolves in.
 pub trait VisitReferences {
     fn visit_references<F: FnMut(Reference<'_>)>(&self, _visitor: &mut F) {}
 
