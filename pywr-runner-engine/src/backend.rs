@@ -209,6 +209,7 @@ fn apply_result_options_to_schema(
             metrics: None,
             core_nodes: None,
             aggregator: None,
+            scenarios: None,
             filters: pywr_schema::metric_sets::MetricSetFilters {
                 all_nodes: Some(pywr_schema::metric_sets::FilterAttributes::Default),
                 all_virtual_nodes: None,
@@ -235,6 +236,7 @@ fn apply_result_options_to_schema(
             metrics: None,
             core_nodes: None,
             aggregator: None,
+            scenarios: None,
             filters: pywr_schema::metric_sets::MetricSetFilters {
                 all_nodes: None,
                 all_virtual_nodes: None,

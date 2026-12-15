@@ -462,6 +462,8 @@ pub enum MetricSetProblem {
         "The metric at index {index} of `metrics` is a literal, which has no name to be recorded under. Use a `Constant` parameter instead."
     )]
     Literal { index: usize },
+    #[error("The scenario group `{group}` is filtered more than once in `scenarios`.")]
+    DuplicateScenarioGroup { group: String },
 }
 
 /// A problem with a model that is not about any one of its networks, found by

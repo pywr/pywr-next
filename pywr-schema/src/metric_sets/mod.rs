@@ -5,6 +5,7 @@ use crate::meta::NamedMeta;
 use crate::metric::Metric;
 #[cfg(feature = "core")]
 use crate::metric::{EdgeReference, ParameterReferenceBuilder, ParameterReturnValue, VirtualNodeAttrReference};
+use crate::model::ScenarioGroupSubset;
 #[cfg(feature = "core")]
 use crate::network::LoadArgs;
 #[cfg(feature = "core")]
@@ -266,6 +267,35 @@ impl MetricSetFilters {
     }
 }
 
+/// The scenarios of one scenario group that a metric set saves.
+///
+/// The `subset` chooses scenarios of the group as defined in the model's scenario domain: by
+/// slice, index or label, in the same way as a scenario group's own subset.
+#[derive(Deserialize, Serialize, Debug, Clone, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MetricSetScenarios {
+    /// The name of the scenario group.
+    pub group: String,
+    pub subset: ScenarioGroupSubset,
+}
+
+impl crate::visit::VisitPaths for MetricSetScenarios {}
+impl VisitReferences for MetricSetScenarios {}
+
+#[cfg(feature = "core")]
+impl From<&MetricSetScenarios> for pywr_core::scenario::ScenarioGroupSelection {
+    fn from(value: &MetricSetScenarios) -> Self {
+        match &value.subset {
+            ScenarioGroupSubset::Slice(slice) => Self::Slice {
+                start: slice.start,
+                end: slice.end,
+            },
+            ScenarioGroupSubset::Indices(indices) => Self::Indices(indices.indices.clone()),
+            ScenarioGroupSubset::Labels(labels) => Self::Labels(labels.labels.clone()),
+        }
+    }
+}
+
 /// A set of metrics that can be output from a model run.
 ///
 /// A metric set can optionally have an aggregator, which will apply an aggregation function
@@ -274,6 +304,13 @@ impl MetricSetFilters {
 ///
 /// Metrics added by the filters will be appended to any metrics specified for the metric attribute,
 /// if they are not a duplication.
+///
+/// By default the metric set saves every simulated scenario. `scenarios` restricts it to some of
+/// them, by filtering one or more scenario groups (see [`MetricSetScenarios`]); every output of
+/// the metric set then has only those scenarios. A scenario is saved if it is chosen in each
+/// group that is filtered. Choosing a scenario that is not simulated, for example because the
+/// scenario group itself runs a subset, logs a warning; choosing none of the simulated scenarios
+/// is an error.
 #[skip_serializing_none]
 #[derive(Deserialize, Serialize, Debug, Clone, JsonSchema, PywrVisitPaths, PywrVisitReferences)]
 #[serde(deny_unknown_fields)]
@@ -285,6 +322,9 @@ pub struct MetricSet {
     pub aggregator: Option<MetricAggregator>,
     #[serde(default)]
     pub filters: MetricSetFilters,
+    /// Save only the scenarios chosen in each of these scenario groups. Every simulated scenario
+    /// is saved if this is not given.
+    pub scenarios: Option<Vec<MetricSetScenarios>>,
 }
 
 impl MetricSet {
@@ -303,7 +343,7 @@ impl MetricSet {
     /// Check the set's own fields and return every problem found. Whether it would be empty is
     /// not checked, since that depends on the network its filters read.
     pub fn validate(&self) -> Result<(), Vec<MetricSetProblem>> {
-        let problems: Vec<MetricSetProblem> = self
+        let mut problems: Vec<MetricSetProblem> = self
             .metrics
             .iter()
             .flatten()
@@ -311,6 +351,20 @@ impl MetricSet {
             .filter(|(_, metric)| matches!(metric, Metric::Literal { .. }))
             .map(|(index, _)| MetricSetProblem::Literal { index })
             .collect();
+
+        // Each scenario group may be filtered once; a repeated group is named once.
+        let mut seen: Vec<&str> = Vec::new();
+        let mut repeated: Vec<&str> = Vec::new();
+        for group in self.scenarios.iter().flatten().map(|s| s.group.as_str()) {
+            if !seen.contains(&group) {
+                seen.push(group);
+            } else if !repeated.contains(&group) {
+                repeated.push(group);
+                problems.push(MetricSetProblem::DuplicateScenarioGroup {
+                    group: group.to_string(),
+                });
+            }
+        }
 
         if problems.is_empty() { Ok(()) } else { Err(problems) }
     }
@@ -392,6 +446,15 @@ impl MetricSet {
             metric_set.aggregator(aggregator.load(args.data_path)?);
         }
 
+        if let Some(scenarios) = &self.scenarios {
+            let filter = scenarios
+                .iter()
+                .fold(pywr_core::scenario::ScenarioFilter::new(), |filter, s| {
+                    filter.group(&s.group, s.into())
+                });
+            metric_set.scenarios(filter);
+        }
+
         for m in named_metrics {
             metric_set.metric(m);
         }
@@ -414,8 +477,14 @@ impl MetricSet {
 #[cfg(test)]
 mod tests {
     use super::MetricSet;
-    use crate::validation::MetricSetProblem::Literal;
+    use crate::validation::MetricSetProblem::{DuplicateScenarioGroup, Literal};
+    #[cfg(feature = "core")]
+    use crate::{FileSystem, ModelSchema};
+    #[cfg(feature = "core")]
+    use pywr_core::solvers::ClpSolverSettings;
     use serde_json::json;
+    #[cfg(feature = "core")]
+    use std::str::FromStr;
 
     /// [`MetricSet::validate`] should refuse each literal in `metrics`, by its index.
     #[test]
@@ -431,5 +500,180 @@ mod tests {
             Err(vec![Literal { index: 1 }, Literal { index: 3 }])
         );
         assert_eq!(metric_set(json!([node])).validate(), Ok(()));
+    }
+
+    /// [`MetricSet::validate`] should refuse a scenario group filtered more than once, naming it
+    /// once.
+    #[test]
+    fn test_validate_refuses_repeated_scenario_group() {
+        let filter = |group: &str| json!({ "group": group, "subset": { "type": "Indices", "indices": [0] } });
+        let metric_set: MetricSet = serde_json::from_value(json!({
+            "meta": { "name": "outputs" },
+            "metrics": [{ "type": "Node", "name": "supply" }],
+            "scenarios": [filter("a"), filter("b"), filter("a"), filter("a")]
+        }))
+        .unwrap();
+        assert_eq!(
+            metric_set.validate(),
+            Err(vec![DuplicateScenarioGroup { group: "a".to_string() }])
+        );
+    }
+
+    /// The demand is 10 or 20 for the "dry" and "wet" climates, plus 1, 2 or 3 for the replicates,
+    /// of which only the first two are simulated. The metric set saves the replicates at indices 1
+    /// and 2, so only the scenarios with the second replicate (demand 12 and 22) are output; the
+    /// third is not simulated.
+    #[cfg(feature = "core")]
+    const SCENARIO_SUBSET_MODEL: &str = r#"
+    {
+      "metadata": { "title": "Metric set scenarios", "minimum_version": "0.1" },
+      "scenarios": {
+        "groups": [
+          { "name": "climate", "size": 2, "labels": ["dry", "wet"] },
+          { "name": "replicate", "size": 3, "subset": { "type": "Indices", "indices": [0, 1] } }
+        ]
+      },
+      "time": { "start": "2015-01-01", "end": "2015-01-05", "timestep": { "type": "Days", "days": 1 } },
+      "network": {
+        "nodes": [
+          { "meta": { "name": "supply" }, "type": "Input", "max_flow": { "type": "Literal", "value": 100.0 } },
+          { "meta": { "name": "demand" }, "type": "Output", "max_flow": { "type": "Parameter", "name": "demand" }, "cost": { "type": "Literal", "value": -10.0 } }
+        ],
+        "edges": [{ "from_node": "supply", "to_node": "demand" }],
+        "parameters": [
+          { "meta": { "name": "climate-demand" }, "type": "ConstantScenario", "scenario_group": "climate", "values": { "type": "Literal", "values": [10.0, 20.0] } },
+          { "meta": { "name": "replicate-demand" }, "type": "ConstantScenario", "scenario_group": "replicate", "values": { "type": "Literal", "values": [1.0, 2.0, 3.0] } },
+          { "meta": { "name": "demand" }, "type": "Aggregated", "agg_func": { "type": "Sum" }, "phase": "Before", "metrics": [{ "type": "Parameter", "name": "climate-demand" }, { "type": "Parameter", "name": "replicate-demand" }] }
+        ],
+        "metric_sets": [{
+          "meta": { "name": "nodes" },
+          "metrics": [{ "type": "Node", "name": "demand" }],
+          "scenarios": [{ "group": "replicate", "subset": { "type": "Indices", "indices": [1, 2] } }]
+        }],
+        "outputs": [
+          { "meta": { "name": "arrow" }, "type": "ArrowStream", "filename": "outputs.arrow", "metric_set": "nodes", "batch_size": 2 },
+          { "meta": { "name": "parquet" }, "type": "Parquet", "filename": "outputs.parquet", "metric_set": "nodes", "batch_size": 2 },
+          { "meta": { "name": "long" }, "type": "CSV", "format": "Long", "filename": "long.csv", "metric_set": "nodes" },
+          { "meta": { "name": "wide" }, "type": "CSV", "format": "Wide", "filename": "wide.csv", "metric_set": "nodes" },
+          { "meta": { "name": "total" }, "type": "Memory", "metric_set": "nodes", "aggregation": { "time": { "type": "Mean" }, "scenario": { "type": "All", "func": { "type": "Sum" } } } }
+        ]
+      }
+    }
+    "#;
+
+    /// Every output of a metric set with `scenarios` has only the scenarios it saves.
+    #[test]
+    #[cfg(feature = "core")]
+    fn test_scenarios_restrict_every_output() {
+        use arrow::array::AsArray;
+        use arrow::datatypes::Float64Type;
+        use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+        use pywr_output_metadata::{SCENARIOS_KEY, ScenarioMetadata};
+
+        let mut model_str = SCENARIO_SUBSET_MODEL.to_string();
+        if cfg!(feature = "hdf5") {
+            model_str = model_str.replace(
+                r#"{ "meta": { "name": "arrow" }"#,
+                r#"{ "meta": { "name": "hdf" }, "type": "HDF5", "filename": "outputs.h5", "metric_set": "nodes" },
+          { "meta": { "name": "arrow" }"#,
+            );
+        }
+        let schema = ModelSchema::from_str(&model_str).unwrap();
+        assert!(schema.validate().is_ok());
+
+        let output_directory = tempfile::TempDir::new().unwrap();
+        let model = schema
+            .create_model_builder(&FileSystem, None, Some(output_directory.path()))
+            .unwrap()
+            .build()
+            .unwrap();
+        let result = model.run(&ClpSolverSettings::default()).unwrap();
+        let path = |name: &str| output_directory.path().join(name);
+
+        // The memory output sums the two saved scenarios.
+        let total = result.network_result.get("total").unwrap().aggregated_value().unwrap();
+        float_cmp::assert_approx_eq!(f64, total, 34.0);
+
+        // The Arrow stream and Parquet file have a value for each saved scenario, which they describe.
+        let check_arrow_schema = |schema: &arrow::datatypes::Schema| {
+            let scenarios: Vec<ScenarioMetadata> = serde_json::from_str(&schema.metadata()[SCENARIOS_KEY]).unwrap();
+            let ids: Vec<_> = scenarios.iter().map(|s| s.simulation_id).collect();
+            assert_eq!(ids, [1, 3]);
+            let labels: Vec<_> = scenarios.iter().map(|s| s.scenario_labels.join("-")).collect();
+            assert_eq!(labels, ["dry-1", "wet-1"]);
+        };
+        let check_values = |batch: &arrow::record_batch::RecordBatch| {
+            let values = batch.column(2).as_fixed_size_list();
+            assert_eq!(values.value_length(), 2);
+            for row in 0..batch.num_rows() {
+                assert_eq!(values.value(row).as_primitive::<Float64Type>().values(), &[12.0, 22.0]);
+            }
+        };
+        let stream =
+            arrow::ipc::reader::StreamReader::try_new(std::fs::File::open(path("outputs.arrow")).unwrap(), None)
+                .unwrap();
+        check_arrow_schema(&stream.schema());
+        for batch in stream {
+            check_values(&batch.unwrap());
+        }
+        let builder =
+            ParquetRecordBatchReaderBuilder::try_new(std::fs::File::open(path("outputs.parquet")).unwrap()).unwrap();
+        check_arrow_schema(builder.schema());
+        for batch in builder.build().unwrap() {
+            check_values(&batch.unwrap());
+        }
+
+        // The long CSV has a row for each saved scenario at each of the five timesteps.
+        let long = std::fs::read_to_string(path("long.csv")).unwrap();
+        let rows: Vec<Vec<&str>> = long.lines().skip(1).map(|line| line.split(',').collect()).collect();
+        assert_eq!(rows.len(), 10);
+        for row in &rows {
+            // simulation_id, label and value
+            assert!(
+                [["1", "dry-1", "12.0"], ["3", "wet-1", "22.0"]].contains(&[row[2], row[3], row[7]]),
+                "{row:?}"
+            );
+        }
+
+        // The wide CSV has a column for each saved scenario.
+        let wide = std::fs::read_to_string(path("wide.csv")).unwrap();
+        let lines: Vec<&str> = wide.lines().collect();
+        assert_eq!(lines[2], "simulation_id,1,3");
+        assert_eq!(lines[3], "label,dry-1,wet-1");
+        assert_eq!(lines[4], "2015-01-01T00:00:00,12.00,22.00");
+
+        #[cfg(feature = "hdf5")]
+        {
+            let file = hdf5_metno::File::open(path("outputs.h5")).unwrap();
+            let values: ndarray::Array2<f64> = file.dataset("demand/Inflow").unwrap().read_2d().unwrap();
+            assert_eq!(values.shape(), &[5, 2]);
+            assert!(values.rows().into_iter().all(|row| row.to_vec() == [12.0, 22.0]));
+            assert_eq!(file.dataset("scenarios/indices").unwrap().shape(), [2]);
+        }
+    }
+
+    /// A filter that does not fit the scenario domain, or that keeps none of the simulated
+    /// scenarios, fails the build.
+    #[test]
+    #[cfg(feature = "core")]
+    fn test_scenarios_build_errors() {
+        for filter in [
+            r#"{ "group": "season", "subset": { "type": "Indices", "indices": [0] } }"#,
+            r#"{ "group": "replicate", "subset": { "type": "Indices", "indices": [3] } }"#,
+            r#"{ "group": "replicate", "subset": { "type": "Labels", "labels": ["one"] } }"#,
+            r#"{ "group": "replicate", "subset": { "type": "Indices", "indices": [2] } }"#,
+        ] {
+            let model_str = SCENARIO_SUBSET_MODEL.replace(
+                r#"{ "group": "replicate", "subset": { "type": "Indices", "indices": [1, 2] } }"#,
+                filter,
+            );
+            let schema = ModelSchema::from_str(&model_str).unwrap();
+            let output_directory = tempfile::TempDir::new().unwrap();
+            let failed = match schema.create_model_builder(&FileSystem, None, Some(output_directory.path())) {
+                Err(_) => true,
+                Ok(builder) => builder.build().is_err(),
+            };
+            assert!(failed, "{filter}");
+        }
     }
 }

@@ -735,11 +735,212 @@ impl ScenarioDomain {
         let group_index = self.group_index(name)?;
         Ok(self.groups[group_index].size())
     }
+
+    /// Select the scenarios of the domain that `filter` keeps.
+    ///
+    /// A scenario is kept if, in every group the filter names, its index in the group as defined
+    /// in the schema is one the filter selects. Groups the filter does not name keep all their
+    /// scenarios. Scenarios the filter selects but the domain does not simulate are recorded in
+    /// the result (see [`ScenarioSelection::unsimulated`]) rather than being an error.
+    ///
+    /// # Errors
+    ///
+    /// - [`ScenarioSelectionError::GroupNotFound`] if the filter names a group not in the domain
+    /// - [`ScenarioSelectionError::DuplicateGroup`] if the filter names a group more than once
+    /// - [`ScenarioSelectionError::InvalidSlice`], [`ScenarioSelectionError::IndexOutOfRange`],
+    ///   [`ScenarioSelectionError::NoLabels`] or [`ScenarioSelectionError::LabelNotFound`] if a
+    ///   group's selection does not fit the group
+    /// - [`ScenarioSelectionError::NoScenarios`] if the filter keeps none of the simulated scenarios
+    pub fn select(&self, filter: &ScenarioFilter) -> Result<ScenarioSelection, ScenarioSelectionError> {
+        // The schema indices each named group keeps, by the group's index in the domain.
+        let mut kept: Vec<(usize, BTreeSet<usize>)> = Vec::with_capacity(filter.groups.len());
+        for (name, selection) in &filter.groups {
+            let group_index = self.group_index(name)?;
+            if kept.iter().any(|(index, _)| *index == group_index) {
+                return Err(ScenarioSelectionError::DuplicateGroup { group: name.clone() });
+            }
+            kept.push((group_index, selection.indices(&self.groups[group_index])?));
+        }
+
+        let positions: Vec<usize> = self
+            .indices
+            .iter()
+            .enumerate()
+            .filter(|(_, scenario_index)| {
+                kept.iter()
+                    .all(|(group, indices)| indices.contains(&scenario_index.schema_index_for_group(*group)))
+            })
+            .map(|(position, _)| position)
+            .collect();
+
+        if positions.is_empty() {
+            return Err(ScenarioSelectionError::NoScenarios);
+        }
+
+        let unsimulated = kept
+            .into_iter()
+            .filter_map(|(group, indices)| {
+                let missing: Vec<usize> = indices
+                    .into_iter()
+                    .filter(|i| !self.indices.iter().any(|s| s.schema_index_for_group(group) == *i))
+                    .collect();
+                (!missing.is_empty()).then(|| (self.groups[group].name.clone(), missing))
+            })
+            .collect();
+
+        Ok(ScenarioSelection { positions, unsimulated })
+    }
+}
+
+/// The scenarios of one scenario group chosen by a [`ScenarioFilter`]: a slice, specific
+/// indices or specific labels of the group, as defined in the schema.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScenarioGroupSelection {
+    /// The scenarios from `start` up to, but not including, `end`.
+    Slice { start: usize, end: usize },
+    /// The scenarios at these indices.
+    Indices(Vec<usize>),
+    /// The scenarios with these labels.
+    Labels(Vec<String>),
+}
+
+impl ScenarioGroupSelection {
+    /// The indices of `group` this selection chooses.
+    fn indices(&self, group: &ScenarioGroup) -> Result<BTreeSet<usize>, ScenarioSelectionError> {
+        match self {
+            Self::Slice { start, end } => {
+                if start >= end || *end > group.size {
+                    return Err(ScenarioSelectionError::InvalidSlice {
+                        group: group.name.clone(),
+                        size: group.size,
+                        start: *start,
+                        end: *end,
+                    });
+                }
+                Ok((*start..*end).collect())
+            }
+            Self::Indices(indices) => indices
+                .iter()
+                .map(|&index| {
+                    if index < group.size {
+                        Ok(index)
+                    } else {
+                        Err(ScenarioSelectionError::IndexOutOfRange {
+                            group: group.name.clone(),
+                            size: group.size,
+                            index,
+                        })
+                    }
+                })
+                .collect(),
+            Self::Labels(labels) => labels
+                .iter()
+                .map(|label| {
+                    group.label_position(label).map_err(|error| match error {
+                        ScenarioDomainBuilderError::LabelNotFound { group, label } => {
+                            ScenarioSelectionError::LabelNotFound { group, label }
+                        }
+                        _ => ScenarioSelectionError::NoLabels {
+                            group: group.name.clone(),
+                        },
+                    })
+                })
+                .collect(),
+        }
+    }
+}
+
+/// A filter choosing scenarios of a [`ScenarioDomain`] by their index in some of its groups;
+/// see [`ScenarioDomain::select`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScenarioFilter {
+    groups: Vec<(String, ScenarioGroupSelection)>,
+}
+
+impl ScenarioFilter {
+    /// A filter keeping every scenario.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Keep only the scenarios of the group `name` that `selection` chooses.
+    #[must_use]
+    pub fn group(mut self, name: &str, selection: ScenarioGroupSelection) -> Self {
+        self.groups.push((name.to_string(), selection));
+        self
+    }
+
+    /// Whether the filter names no groups, and so keeps every scenario.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.groups.is_empty()
+    }
+}
+
+/// The scenarios of a [`ScenarioDomain`] kept by a [`ScenarioFilter`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScenarioSelection {
+    positions: Vec<usize>,
+    unsimulated: Vec<(String, Vec<usize>)>,
+}
+
+impl ScenarioSelection {
+    /// The positions in [`ScenarioDomain::indices`] of the kept scenarios, in increasing order.
+    #[must_use]
+    pub fn positions(&self) -> &[usize] {
+        &self.positions
+    }
+
+    /// The indices the filter selects, by group, that no simulated scenario has; for example
+    /// because a subset of the group is run.
+    #[must_use]
+    pub fn unsimulated(&self) -> &[(String, Vec<usize>)] {
+        &self.unsimulated
+    }
+
+    #[must_use]
+    pub fn into_positions(self) -> Vec<usize> {
+        self.positions
+    }
+}
+
+/// Errors from [`ScenarioDomain::select`].
+#[derive(Error, Debug, PartialEq, Eq)]
+pub enum ScenarioSelectionError {
+    #[error("Scenario group `{name}` not found")]
+    GroupNotFound { name: String },
+    #[error("Scenario group `{group}` is filtered more than once")]
+    DuplicateGroup { group: String },
+    #[error("Invalid slice ({start}, {end}) for scenario group `{group}` with size {size}")]
+    InvalidSlice {
+        group: String,
+        size: usize,
+        start: usize,
+        end: usize,
+    },
+    #[error("Index {index} is out of range for scenario group `{group}` with size {size}")]
+    IndexOutOfRange { group: String, size: usize, index: usize },
+    #[error("No labels provided for scenario group `{group}`.")]
+    NoLabels { group: String },
+    #[error("Scenario group `{group}` label not found: `{label}`")]
+    LabelNotFound { group: String, label: String },
+    #[error("The filter keeps none of the simulated scenarios")]
+    NoScenarios,
+}
+
+impl From<ScenarioGroupNotFound> for ScenarioSelectionError {
+    fn from(error: ScenarioGroupNotFound) -> Self {
+        Self::GroupNotFound { name: error.name }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ScenarioDomain, ScenarioDomainBuilder, ScenarioDomainBuilderError, ScenarioGroupBuilder};
+    use super::{
+        ScenarioDomain, ScenarioDomainBuilder, ScenarioDomainBuilderError, ScenarioFilter, ScenarioGroupBuilder,
+        ScenarioGroupSelection, ScenarioSelectionError,
+    };
 
     #[test]
     fn test_group_builder() {
@@ -963,5 +1164,129 @@ mod tests {
         let si = iter.last().unwrap();
         assert_eq!(si.simulation_id(), 3);
         assert_eq!(si.simulation_indices(), &[1, 1, 2]);
+    }
+
+    /// A domain of group `A` (size 2, labelled) and group `B` (size 3), with an optional subset
+    /// of `B`.
+    fn ab_domain(b_subset: Option<Vec<usize>>) -> ScenarioDomain {
+        let mut a = ScenarioGroupBuilder::new("A", 2);
+        a.with_labels(&["wet", "dry"]);
+        let mut b = ScenarioGroupBuilder::new("B", 3);
+        if let Some(indices) = b_subset {
+            b.with_subset_indices(indices);
+        }
+        let mut builder = ScenarioDomainBuilder::default();
+        builder.with_group(a).with_group(b);
+        builder.build().unwrap()
+    }
+
+    /// Each kind of selection keeps the scenarios with a chosen index in every filtered group.
+    #[test]
+    fn test_select() {
+        let domain = ab_domain(None);
+        // Scenarios are ordered with the last group varying fastest: (A, B) = (0, 0), (0, 1), ...
+        let select = |filter: ScenarioFilter| domain.select(&filter).unwrap();
+
+        let selection = select(ScenarioFilter::new().group("B", ScenarioGroupSelection::Slice { start: 1, end: 3 }));
+        assert_eq!(selection.positions(), &[1, 2, 4, 5]);
+        assert_eq!(selection.unsimulated(), &[]);
+
+        let selection = select(ScenarioFilter::new().group("A", ScenarioGroupSelection::Labels(vec!["dry".into()])));
+        assert_eq!(selection.positions(), &[3, 4, 5]);
+
+        let selection = select(
+            ScenarioFilter::new()
+                .group("A", ScenarioGroupSelection::Indices(vec![0]))
+                .group("B", ScenarioGroupSelection::Indices(vec![2, 0])),
+        );
+        assert_eq!(selection.positions(), &[0, 2]);
+
+        // A filter naming no groups keeps every scenario.
+        assert_eq!(select(ScenarioFilter::new()).positions(), &[0, 1, 2, 3, 4, 5]);
+    }
+
+    /// The filter selects by the schema's indices, and reports those that are not simulated.
+    #[test]
+    fn test_select_reports_unsimulated() {
+        let domain = ab_domain(Some(vec![1, 2]));
+        let selection = domain
+            .select(&ScenarioFilter::new().group("B", ScenarioGroupSelection::Indices(vec![0, 2])))
+            .unwrap();
+        // The simulated scenarios are (A, B) = (0, 1), (0, 2), (1, 1), (1, 2).
+        assert_eq!(selection.positions(), &[1, 3]);
+        assert_eq!(selection.unsimulated(), &[("B".to_string(), vec![0])]);
+
+        let error = domain
+            .select(&ScenarioFilter::new().group("B", ScenarioGroupSelection::Indices(vec![0])))
+            .unwrap_err();
+        assert_eq!(error, ScenarioSelectionError::NoScenarios);
+    }
+
+    /// The filter works on a domain of specific combinations.
+    #[test]
+    fn test_select_with_combinations() {
+        let mut builder = ScenarioDomainBuilder::default();
+        builder
+            .with_group(ScenarioGroupBuilder::new("A", 2))
+            .with_group(ScenarioGroupBuilder::new("B", 3))
+            .with_combinations::<usize>(vec![vec![0, 2], vec![1, 0], vec![1, 2]]);
+        let domain = builder.build().unwrap();
+
+        let selection = domain
+            .select(&ScenarioFilter::new().group("B", ScenarioGroupSelection::Indices(vec![1, 2])))
+            .unwrap();
+        assert_eq!(selection.positions(), &[0, 2]);
+        assert_eq!(selection.unsimulated(), &[("B".to_string(), vec![1])]);
+    }
+
+    #[test]
+    fn test_select_errors() {
+        let domain = ab_domain(None);
+        let select = |filter: ScenarioFilter| domain.select(&filter).unwrap_err();
+
+        assert_eq!(
+            select(ScenarioFilter::new().group("C", ScenarioGroupSelection::Indices(vec![0]))),
+            ScenarioSelectionError::GroupNotFound { name: "C".into() }
+        );
+        assert_eq!(
+            select(
+                ScenarioFilter::new()
+                    .group("A", ScenarioGroupSelection::Indices(vec![0]))
+                    .group("A", ScenarioGroupSelection::Indices(vec![1]))
+            ),
+            ScenarioSelectionError::DuplicateGroup { group: "A".into() }
+        );
+        assert_eq!(
+            select(ScenarioFilter::new().group("B", ScenarioGroupSelection::Indices(vec![3]))),
+            ScenarioSelectionError::IndexOutOfRange {
+                group: "B".into(),
+                size: 3,
+                index: 3
+            }
+        );
+        assert_eq!(
+            select(ScenarioFilter::new().group("B", ScenarioGroupSelection::Slice { start: 2, end: 4 })),
+            ScenarioSelectionError::InvalidSlice {
+                group: "B".into(),
+                size: 3,
+                start: 2,
+                end: 4
+            }
+        );
+        assert_eq!(
+            select(ScenarioFilter::new().group("B", ScenarioGroupSelection::Labels(vec!["x".into()]))),
+            ScenarioSelectionError::NoLabels { group: "B".into() }
+        );
+        assert_eq!(
+            select(ScenarioFilter::new().group("A", ScenarioGroupSelection::Labels(vec!["damp".into()]))),
+            ScenarioSelectionError::LabelNotFound {
+                group: "A".into(),
+                label: "damp".into()
+            }
+        );
+        assert_eq!(
+            select(ScenarioFilter::new().group("A", ScenarioGroupSelection::Indices(vec![]))),
+            ScenarioSelectionError::NoScenarios
+        );
     }
 }
