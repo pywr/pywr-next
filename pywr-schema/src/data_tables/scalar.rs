@@ -162,9 +162,8 @@ fn load_csv_row_col_scalar_table<const R: usize, const C: usize, const N: usize>
     files: &dyn FileProvider,
     path: &Path,
 ) -> Result<ScalarTable<N>, TableError> {
-    // Ensure R + C == N
-    // Const generic expressions are not yet stable, so we use an assert at runtime.
-    assert_eq!(R + C, N, "R + C must equal N");
+    // Ensure R + C == N; checked at compile time for each instantiation.
+    const { assert!(R + C == N, "R + C must equal N") };
 
     let file = files.open(path).map_err(|source| TableError::IO {
         path: path.to_path_buf(),
@@ -195,17 +194,25 @@ fn load_csv_row_col_scalar_table<const R: usize, const C: usize, const N: usize>
 
     // Read the next R-1 header rows
     for r in 1..R {
-        let next_headers = records.next();
-        if let Some(Ok(record)) = next_headers {
-            for (i, header) in record.iter().skip(C).enumerate() {
-                col_headers[i].push(header.to_string());
+        match records.next() {
+            Some(Ok(record)) => {
+                for (i, header) in record.iter().skip(C).enumerate() {
+                    col_headers[i].push(header.to_string());
+                }
             }
-        } else {
-            return Err(TableError::NotEnoughHeaderRows {
-                path: path.to_path_buf(),
-                found: r,
-                expected: R,
-            });
+            Some(Err(source)) => {
+                return Err(TableError::Csv {
+                    path: path.to_path_buf(),
+                    source,
+                });
+            }
+            None => {
+                return Err(TableError::NotEnoughHeaderRows {
+                    path: path.to_path_buf(),
+                    found: r,
+                    expected: R,
+                });
+            }
         }
     }
 
@@ -295,14 +302,17 @@ fn load_csv_rows_scalar_table<const N: usize>(
                 .map(|v| TableScalarValue::from_str(v).ok())
                 .collect();
 
-            if values.len() > 1 {
-                return Err(TableError::TooManyColumns {
+            match values.as_slice() {
+                [value] => Ok((key, *value)),
+                [] => Err(TableError::TooFewColumns {
+                    found: N,
+                    expected: 1 + N,
+                }),
+                _ => Err(TableError::TooManyColumns {
                     found: values.len() + N,
                     expected: 1 + N,
-                });
+                }),
             }
-
-            Ok((key, values[0]))
         })
         .collect::<Result<_, TableError>>()?;
 
@@ -349,17 +359,25 @@ fn load_csv_cols_scalar_table<const N: usize>(
 
     // Read the next N-1 header rows
     for r in 1..N {
-        let next_headers = records.next();
-        if let Some(Ok(record)) = next_headers {
-            for (i, header) in record.iter().enumerate() {
-                col_headers[i].push(header.to_string());
+        match records.next() {
+            Some(Ok(record)) => {
+                for (i, header) in record.iter().enumerate() {
+                    col_headers[i].push(header.to_string());
+                }
             }
-        } else {
-            return Err(TableError::NotEnoughHeaderRows {
-                path: path.to_path_buf(),
-                found: r,
-                expected: N,
-            });
+            Some(Err(source)) => {
+                return Err(TableError::Csv {
+                    path: path.to_path_buf(),
+                    source,
+                });
+            }
+            None => {
+                return Err(TableError::NotEnoughHeaderRows {
+                    path: path.to_path_buf(),
+                    found: r,
+                    expected: N,
+                });
+            }
         }
     }
 
@@ -379,17 +397,26 @@ fn load_csv_cols_scalar_table<const N: usize>(
         })
         .collect::<Result<Vec<_>, TableError>>()?;
 
-    if rows.len() > 1 {
-        return Err(TableError::TooManyRows {
-            found: rows.len() + N,
-            expected: 1 + N,
-        });
-    }
+    let row = match rows.as_slice() {
+        [row] => row,
+        [] => {
+            return Err(TableError::TooFewRows {
+                found: N,
+                expected: 1 + N,
+            });
+        }
+        _ => {
+            return Err(TableError::TooManyRows {
+                found: rows.len() + N,
+                expected: 1 + N,
+            });
+        }
+    };
 
     // Turn this into a look-up table with key (row, column)
     let mut values: HashMap<[String; N], TableScalarValue> = HashMap::new();
 
-    for (col, value) in col_headers.iter().zip(&rows[0]) {
+    for (col, value) in col_headers.iter().zip(row) {
         if let Some(v) = value {
             // SAFETY: We have already checked ensured that the number of header rows is N
             let key: [String; N] = col.to_vec().try_into().unwrap();
@@ -513,6 +540,63 @@ mod tests {
         assert_eq!(table.get_scalar(&["Y", "col1", "A"]).unwrap().as_f64(), 3.0);
         assert_eq!(table.get_scalar(&["Y", "col2", "A"]).unwrap().as_f64(), 4.0);
         assert!(table.get_scalar(&["Y", "col1", "B"]).is_err());
+    }
+
+    #[test]
+    fn test_load_csv_row_scalar_table_missing_values() {
+        // Only enough columns for the index; no value column.
+        let mut file = NamedTempFile::new().unwrap();
+        writeln!(file, "key").unwrap();
+        writeln!(file, "A").unwrap();
+        let result = load_csv_rows_scalar_table::<1>(&FileSystem, file.path());
+        assert!(matches!(
+            result,
+            Err(TableError::TooFewColumns { found: 1, expected: 2 })
+        ));
+
+        let mut file = NamedTempFile::new().unwrap();
+        writeln!(file, "key1,key2").unwrap();
+        writeln!(file, "A,X").unwrap();
+        let result = load_csv_rows_scalar_table::<2>(&FileSystem, file.path());
+        assert!(matches!(
+            result,
+            Err(TableError::TooFewColumns { found: 2, expected: 3 })
+        ));
+    }
+
+    #[test]
+    fn test_load_csv_col_scalar_table_missing_values() {
+        // Only enough rows for the index; no value row.
+        let mut file = NamedTempFile::new().unwrap();
+        writeln!(file, "A,B").unwrap();
+        let result = load_csv_cols_scalar_table::<1>(&FileSystem, file.path());
+        assert!(matches!(result, Err(TableError::TooFewRows { found: 1, expected: 2 })));
+
+        let mut file = NamedTempFile::new().unwrap();
+        writeln!(file, "A,B").unwrap();
+        writeln!(file, "X,Y").unwrap();
+        let result = load_csv_cols_scalar_table::<2>(&FileSystem, file.path());
+        assert!(matches!(result, Err(TableError::TooFewRows { found: 2, expected: 3 })));
+
+        // Completely empty file.
+        let file = NamedTempFile::new().unwrap();
+        let result = load_csv_cols_scalar_table::<1>(&FileSystem, file.path());
+        assert!(matches!(result, Err(TableError::TooFewRows { .. })));
+    }
+
+    #[test]
+    fn test_load_csv_col_scalar_table_not_enough_header_rows() {
+        let mut file = NamedTempFile::new().unwrap();
+        writeln!(file, "A,B").unwrap();
+        let result = load_csv_cols_scalar_table::<2>(&FileSystem, file.path());
+        assert!(matches!(
+            result,
+            Err(TableError::NotEnoughHeaderRows {
+                found: 1,
+                expected: 2,
+                ..
+            })
+        ));
     }
 
     #[test]

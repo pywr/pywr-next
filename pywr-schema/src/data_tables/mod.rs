@@ -318,6 +318,14 @@ pub enum TableError {
         "Too many rows for scalar table. Expected {expected} rows (one more than the size of the index), found {found} rows."
     )]
     TooManyRows { expected: usize, found: usize },
+    #[error(
+        "Too few columns for scalar table. Expected {expected} columns (one more than the size of the index), found {found} columns."
+    )]
+    TooFewColumns { expected: usize, found: usize },
+    #[error(
+        "Too few rows for scalar table. Expected {expected} rows (one more than the size of the index), found {found} rows."
+    )]
+    TooFewRows { expected: usize, found: usize },
     #[error("Table index out of bounds: {0}")]
     IndexOutOfBounds(usize),
     #[error("Table format invalid: {0}")]
