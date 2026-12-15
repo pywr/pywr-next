@@ -500,22 +500,15 @@ impl ParameterMeta {
     }
 }
 
-pub trait ParameterState: Any + Send {
-    fn as_any(&self) -> &dyn Any;
-    fn as_any_mut(&mut self) -> &mut dyn Any;
-}
+/// The internal state of a parameter.
+///
+/// Downcast it to its concrete type by upcasting to [`Any`] first, e.g.
+/// `(state as &dyn Any).downcast_ref::<T>()` for `state: &dyn ParameterState`. Upcast the trait
+/// object itself, not a `Box` holding it: a `Box<dyn ParameterState>` is also `Any`, and
+/// downcasting it fails.
+pub trait ParameterState: Any + Send {}
 
-impl<T> ParameterState for T
-where
-    T: Any + Send,
-{
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
+impl<T> ParameterState for T where T: Any + Send {}
 
 struct ParameterStatesByType {
     f64: Vec<Option<Box<dyn ParameterState>>>,
@@ -639,7 +632,7 @@ impl ParameterStates {
 fn downcast_internal_state_mut<T: 'static>(internal_state: &mut Option<Box<dyn ParameterState>>) -> &mut T {
     // Downcast the internal state to the correct type
     match internal_state {
-        Some(internal) => match internal.as_mut().as_any_mut().downcast_mut::<T>() {
+        Some(internal) => match (internal.as_mut() as &mut dyn Any).downcast_mut::<T>() {
             Some(pa) => pa,
             None => panic!("Internal state did not downcast to the correct type! :("),
         },
@@ -652,7 +645,7 @@ fn downcast_internal_state_mut<T: 'static>(internal_state: &mut Option<Box<dyn P
 fn downcast_internal_state_ref<T: 'static>(internal_state: &Option<Box<dyn ParameterState>>) -> &T {
     // Downcast the internal state to the correct type
     match internal_state {
-        Some(internal) => match internal.as_ref().as_any().downcast_ref::<T>() {
+        Some(internal) => match (internal.as_ref() as &dyn Any).downcast_ref::<T>() {
             Some(pa) => pa,
             None => panic!("Internal state did not downcast to the correct type! :("),
         },
@@ -660,27 +653,18 @@ fn downcast_internal_state_ref<T: 'static>(internal_state: &Option<Box<dyn Param
     }
 }
 
-pub trait VariableConfig: Any + Send + Sync {
-    fn as_any(&self) -> &dyn Any;
-    fn as_any_mut(&mut self) -> &mut dyn Any;
-}
+/// The configuration of a variable parameter.
+///
+/// Downcast it to its concrete type by upcasting to [`Any`] first, as
+/// [`downcast_variable_config_ref`] does.
+pub trait VariableConfig: Any + Send + Sync {}
 
-impl<T> VariableConfig for T
-where
-    T: Any + Send + Sync,
-{
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
+impl<T> VariableConfig for T where T: Any + Send + Sync {}
 
 /// Helper function to downcast to variable config and print a helpful panic message if this fails.
 pub fn downcast_variable_config_ref<T: 'static>(variable_config: &dyn VariableConfig) -> &T {
     // Downcast the internal state to the correct type
-    match variable_config.as_any().downcast_ref::<T>() {
+    match (variable_config as &dyn Any).downcast_ref::<T>() {
         Some(pa) => pa,
         None => panic!("Variable config did not downcast to the correct type! :("),
     }
