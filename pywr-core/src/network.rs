@@ -15,9 +15,9 @@ use crate::parameters::{
     ParameterStates, ParameterTiming, ParameterTimings, VariableConfig,
 };
 use crate::recorders::{
-    MetricSet, MetricSetBuilder, MetricSetBuilderError, MetricSetSaveError, MetricSetState, RecorderAggregationError,
-    RecorderBuilder, RecorderBuilderError, RecorderFinalResult, RecorderFinaliseError, RecorderInternalState,
-    RecorderSaveError, RecorderSetupContext, RecorderSetupError,
+    MetricSet, MetricSetBuilder, MetricSetBuilderError, MetricSetFinaliseError, MetricSetSaveError, MetricSetState,
+    RecorderAggregationError, RecorderBuilder, RecorderBuilderError, RecorderFinalResult, RecorderFinaliseError,
+    RecorderInternalState, RecorderSaveError, RecorderSetupContext, RecorderSetupError,
 };
 use crate::scenario::ScenarioIndex;
 use crate::solvers::{
@@ -482,6 +482,8 @@ pub enum NetworkStepError {
 pub enum NetworkFinaliseError {
     #[error("Error finalising recorder.")]
     RecorderFinaliseError(#[from] NetworkRecorderFinaliseError),
+    #[error("Error finalising metric set.")]
+    MetricSetFinaliseError(#[from] MetricSetFinaliseError),
 }
 
 #[derive(Error, Debug)]
@@ -802,7 +804,7 @@ impl Network {
 
         for ms_states in metric_set_states.iter_mut() {
             for (metric_set, ms_state) in self.metric_sets.iter().zip(ms_states.iter_mut()) {
-                metric_set.finalise(ms_state);
+                metric_set.finalise(ms_state)?;
             }
         }
 

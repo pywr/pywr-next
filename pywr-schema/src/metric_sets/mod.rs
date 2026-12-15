@@ -699,6 +699,41 @@ mod tests {
         assert_approx_eq!(f64, value("summer-mean-after-warm-up"), 7.5);
     }
 
+    #[test]
+    #[cfg(feature = "core")]
+    /// A time-step longer than the aggregation period of a metric set makes the run fail with an
+    /// error naming the metric set, rather than panic.
+    fn test_time_step_longer_than_aggregation_period() {
+        let data = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/time-filter1.json")).unwrap();
+        let mut data: serde_json::Value = serde_json::from_str(&data).unwrap();
+        data["time"]["timestep"] = json!({ "type": "Days", "days": 40 });
+        data["network"]["metric_sets"][0]["aggregator"] =
+            json!({ "freq": { "type": "Monthly" }, "func": { "type": "Sum" } });
+        let schema: ModelSchema = serde_json::from_value(data).unwrap();
+
+        let model = schema
+            .create_model_builder(&FileSystem, None, None)
+            .unwrap()
+            .build()
+            .unwrap();
+        let Err(error) = model.run(&ClpSolverSettings::default()) else {
+            panic!("The run did not fail.");
+        };
+
+        let mut messages = vec![error.to_string()];
+        let mut source = std::error::Error::source(&error);
+        while let Some(error) = source {
+            messages.push(error.to_string());
+            source = error.source();
+        }
+        let messages = messages.join("\n");
+        assert!(messages.contains("metric set `summer-mean`"), "{messages}");
+        assert!(
+            messages.contains("completes more than one aggregation period"),
+            "{messages}"
+        );
+    }
+
     /// [`MetricSet::validate`] should report each problem of the aggregators' time filters and
     /// functions, naming the aggregator.
     #[test]

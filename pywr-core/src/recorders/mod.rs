@@ -22,7 +22,7 @@ use crate::recorders::hdf::Hdf5Error;
 use crate::scenario::ScenarioIndex;
 use crate::state::State;
 use crate::timestep::Timestep;
-pub use aggregator::{AggregationFrequency, Aggregator, DaySelection, PeriodValue, TimeFilter};
+pub use aggregator::{AggregationFrequency, Aggregator, AggregatorError, DaySelection, PeriodValue, TimeFilter};
 pub use arrow_batch::MetricSetBatchError;
 pub use arrow_stream::{
     ArrowStreamCommit, ArrowStreamError, ArrowStreamOutput, ArrowStreamOutputBuilder, ArrowStreamSink,
@@ -37,8 +37,8 @@ pub use memory::{
     MemoryRecorderBuilder, ScenarioAggregation, ScenarioGroupAggregation,
 };
 pub use metric_set::{
-    MetricSet, MetricSetBuilder, MetricSetBuilderError, MetricSetSaveError, MetricSetState, OutputMetric,
-    UnresolvedOutputMetric,
+    MetricSet, MetricSetBuilder, MetricSetBuilderError, MetricSetFinaliseError, MetricSetSaveError, MetricSetState,
+    OutputMetric, UnresolvedOutputMetric,
 };
 use ndarray::Array2;
 use ndarray::prelude::*;
