@@ -975,6 +975,23 @@ impl VisitReferences for MultiNetworkTransfer {
     }
 }
 
+/// Visits the transfer's metric. An index transfer has no [`Metric`] to visit.
+impl VisitMetrics for MultiNetworkTransfer {
+    fn visit_metrics<F: FnMut(&Metric)>(&self, visitor: &mut F) {
+        match self {
+            Self::Float(t) => t.metric.visit_metrics(visitor),
+            Self::Index(t) => t.metric.visit_metrics(visitor),
+        }
+    }
+
+    fn visit_metrics_mut<F: FnMut(&mut Metric)>(&mut self, visitor: &mut F) {
+        match self {
+            Self::Float(t) => t.metric.visit_metrics_mut(visitor),
+            Self::Index(t) => t.metric.visit_metrics_mut(visitor),
+        }
+    }
+}
+
 #[derive(serde::Deserialize, serde::Serialize, Clone, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MultiNetworkEntry {
@@ -1101,6 +1118,44 @@ impl FromStr for MultiNetworkModelSchema {
     }
 }
 
+/// Visits the paths of every network: the path of a network given by path, or the paths in an
+/// inline network. The paths inside a network given by path are not visited; to reach them, call
+/// [`MultiNetworkModelSchema::inline_network_files`] first.
+impl VisitPaths for MultiNetworkModelSchema {
+    fn visit_paths<F: FnMut(&Path)>(&self, visitor: &mut F) {
+        for entry in &self.networks {
+            entry.network.visit_paths(visitor);
+        }
+    }
+
+    fn visit_paths_mut<F: FnMut(&mut PathBuf)>(&mut self, visitor: &mut F) {
+        for entry in &mut self.networks {
+            entry.network.visit_paths_mut(visitor);
+        }
+    }
+}
+
+/// Visits the metrics of every inline network and of every transfer. A network given by path is
+/// not read; to reach its metrics, call [`MultiNetworkModelSchema::inline_network_files`] first.
+///
+/// A transfer's metric belongs to the transfer's `from_network`, not to the network it is listed
+/// under.
+impl VisitMetrics for MultiNetworkModelSchema {
+    fn visit_metrics<F: FnMut(&Metric)>(&self, visitor: &mut F) {
+        for entry in &self.networks {
+            entry.network.visit_metrics(visitor);
+            entry.transfers.visit_metrics(visitor);
+        }
+    }
+
+    fn visit_metrics_mut<F: FnMut(&mut Metric)>(&mut self, visitor: &mut F) {
+        for entry in &mut self.networks {
+            entry.network.visit_metrics_mut(visitor);
+            entry.transfers.visit_metrics_mut(visitor);
+        }
+    }
+}
+
 impl MultiNetworkModelSchema {
     pub fn new(title: &str, start: &DateTime, end: &DateTime) -> Self {
         Self {
@@ -1124,6 +1179,57 @@ impl MultiNetworkModelSchema {
             source,
         })?;
         Ok(serde_json::from_str(data.as_str())?)
+    }
+
+    /// Visit every reference in the model, with the name of the network it resolves in.
+    ///
+    /// The references of an inline network resolve in that network. The references of a
+    /// transfer's metric resolve in the transfer's `from_network`, not in the network the
+    /// transfer is listed under. A network given by path is not read, so its references are not
+    /// visited; to reach them, call [`Self::inline_network_files`] first. The transfers of such
+    /// a network are still visited.
+    ///
+    /// This is why [`MultiNetworkModelSchema`] does not implement [`VisitReferences`]: a
+    /// reference is only meaningful together with the network it resolves in.
+    pub fn visit_network_references<F: FnMut(&str, Reference<'_>)>(&self, visitor: &mut F) {
+        for entry in &self.networks {
+            if let NetworkSchemaRef::Inline(network) = &entry.network {
+                network.visit_references(&mut |reference| visitor(&entry.name, reference));
+            }
+            for transfer in &entry.transfers {
+                let from_network = transfer.from_network();
+                transfer.visit_references(&mut |reference| visitor(from_network, reference));
+            }
+        }
+    }
+
+    /// Mutably visit every reference in the model, with the name of the network it resolves in.
+    /// See [`Self::visit_network_references`].
+    pub fn visit_network_references_mut<F: FnMut(&str, ReferenceMut<'_>)>(&mut self, visitor: &mut F) {
+        for entry in &mut self.networks {
+            let MultiNetworkEntry {
+                name,
+                network,
+                transfers,
+            } = entry;
+            if let NetworkSchemaRef::Inline(network) = network {
+                network.visit_references_mut(&mut |reference| visitor(name, reference));
+            }
+            for transfer in transfers {
+                match transfer {
+                    MultiNetworkTransfer::Float(t) => {
+                        let from_network = &t.from_network;
+                        t.metric
+                            .visit_references_mut(&mut |reference| visitor(from_network, reference));
+                    }
+                    MultiNetworkTransfer::Index(t) => {
+                        let from_network = &t.from_network;
+                        t.metric
+                            .visit_references_mut(&mut |reference| visitor(from_network, reference));
+                    }
+                }
+            }
+        }
     }
 
     /// Validate the model's time domain, its scenarios, and the schema of each network in the
@@ -1329,6 +1435,150 @@ impl MultiNetworkModelSchema {
 #[cfg(test)]
 mod tests {
     use super::{ModelSchema, MultiNetworkModelSchema, ScenarioDomain};
+
+    /// The `multi1` model, read from its directory, and that directory.
+    fn multi1() -> (MultiNetworkModelSchema, std::path::PathBuf) {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/multi1");
+        let schema = MultiNetworkModelSchema::from_path(dir.join("model.json")).unwrap();
+        (schema, dir)
+    }
+
+    /// The node and parameter references of a multi-network model, each with the network it
+    /// resolves in.
+    fn network_references(schema: &MultiNetworkModelSchema) -> Vec<(String, String)> {
+        use crate::visit::Reference;
+
+        let mut found = Vec::new();
+        schema.visit_network_references(&mut |network, reference| match reference {
+            Reference::Node { name, .. } => found.push((network.to_string(), format!("node:{name}"))),
+            Reference::Parameter { name, .. } => found.push((network.to_string(), format!("parameter:{name}"))),
+            Reference::InterNetworkTransfer { name, .. } => {
+                found.push((network.to_string(), format!("transfer:{name}")))
+            }
+            _ => {}
+        });
+        found.sort();
+        found.dedup();
+        found
+    }
+
+    #[test]
+    fn test_multi_network_visit_paths() {
+        use crate::FileSystem;
+        use crate::visit::VisitPaths;
+        use std::path::PathBuf;
+
+        let (mut schema, dir) = multi1();
+
+        // Networks given by path yield their own path.
+        let mut paths = Vec::new();
+        schema.visit_paths(&mut |p| paths.push(p.to_path_buf()));
+        assert_eq!(paths, [PathBuf::from("network1.json"), PathBuf::from("network2.json")]);
+
+        schema.visit_paths_mut(&mut |p| *p = PathBuf::from("renamed").join(&*p));
+        let mut paths = Vec::new();
+        schema.visit_paths(&mut |p| paths.push(p.to_path_buf()));
+        assert_eq!(
+            paths,
+            [
+                PathBuf::from("renamed/network1.json"),
+                PathBuf::from("renamed/network2.json")
+            ]
+        );
+
+        // Inline networks yield the paths inside them; these networks have none.
+        let (mut schema, _) = multi1();
+        schema.inline_network_files(&FileSystem, Some(&dir)).unwrap();
+        let mut paths = Vec::new();
+        schema.visit_paths(&mut |p| paths.push(p.to_path_buf()));
+        assert!(paths.is_empty(), "{paths:?}");
+    }
+
+    #[test]
+    fn test_multi_network_visit_metrics() {
+        use crate::FileSystem;
+        use crate::metric::Metric;
+        use crate::visit::VisitMetrics;
+
+        let node_metrics = |schema: &MultiNetworkModelSchema| {
+            let mut names = Vec::new();
+            schema.visit_metrics(&mut |m| {
+                if let Metric::Node(node_ref) = m {
+                    names.push(node_ref.name.clone());
+                }
+            });
+            names
+        };
+
+        // Only the transfer's metric is reachable before the networks are read.
+        let (mut schema, dir) = multi1();
+        assert_eq!(node_metrics(&schema), ["demand1"]);
+
+        schema.inline_network_files(&FileSystem, Some(&dir)).unwrap();
+        let mut count = 0;
+        schema.visit_metrics(&mut |_| count += 1);
+        // Each network's nodes hold three metrics (a `max_flow` on the input, and a `max_flow`
+        // and `cost` on the output); the constant parameters' values are not metrics. The
+        // transfer adds one node metric.
+        assert_eq!(count, 7);
+
+        schema.visit_metrics_mut(&mut |m| {
+            if let Metric::Node(node_ref) = m {
+                node_ref.name = "renamed".to_string();
+            }
+        });
+        assert_eq!(node_metrics(&schema), ["renamed"]);
+    }
+
+    #[test]
+    fn test_multi_network_visit_network_references() {
+        use crate::FileSystem;
+        use crate::visit::ReferenceMut;
+
+        // Before the networks are read, only the transfer is visited, against `from_network`.
+        let (mut schema, dir) = multi1();
+        assert_eq!(
+            network_references(&schema),
+            [("network1".to_string(), "node:demand1".to_string())]
+        );
+
+        schema.inline_network_files(&FileSystem, Some(&dir)).unwrap();
+        let expected: Vec<(String, String)> = [
+            ("network1", "node:demand1"),
+            ("network1", "node:link1"),
+            ("network1", "node:supply1"),
+            ("network1", "parameter:demand"),
+            ("network2", "node:demand2"),
+            ("network2", "node:link2"),
+            ("network2", "node:supply2"),
+            ("network2", "parameter:demand"),
+            ("network2", "transfer:inflow"),
+        ]
+        .into_iter()
+        .map(|(n, r)| (n.to_string(), r.to_string()))
+        .collect();
+        assert_eq!(network_references(&schema), expected);
+
+        // Rename `demand1` in network1 only; the transfer's metric follows it.
+        schema.visit_network_references_mut(&mut |network, reference| {
+            if let ReferenceMut::Node(name) = reference
+                && network == "network1"
+                && name == "demand1"
+            {
+                *name = "renamed".to_string();
+            }
+        });
+        let found = network_references(&schema);
+        assert!(!found.iter().any(|(_, r)| r == "node:demand1"), "{found:?}");
+        let transfer = &schema.networks[1].transfers[0];
+        let mut transfer_refs = Vec::new();
+        crate::visit::VisitReferences::visit_references(transfer, &mut |r| {
+            if let crate::visit::Reference::Node { name, .. } = r {
+                transfer_refs.push(name.to_string());
+            }
+        });
+        assert_eq!(transfer_refs, ["renamed"]);
+    }
 
     /// Converting a v1 component that has no v2 equivalent reports an error rather than panicking.
     #[test]
