@@ -21,9 +21,12 @@ use pywr_v1_schema::parameters::{
 use schemars::JsonSchema;
 use strum_macros::{Display, EnumIter};
 
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Copy, JsonSchema, PywrVisitAll, Display, EnumIter)]
+#[derive(
+    serde::Deserialize, serde::Serialize, Debug, Clone, Copy, Default, JsonSchema, PywrVisitAll, Display, EnumIter,
+)]
 pub enum Predicate {
     #[serde(alias = "<")]
+    #[default]
     LT,
     #[serde(alias = ">")]
     GT,
@@ -86,7 +89,7 @@ impl From<Predicate> for pywr_core::parameters::Predicate {
 #[doc = include_str!("doc_examples/threshold_returned_values2.json")]
 /// ```
 #[skip_serializing_none]
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct ThresholdParameter {
     pub meta: NamedMeta,
@@ -339,7 +342,7 @@ impl TryFromV1<StorageThresholdParameterV1> for ThresholdParameter {
 /// [`pywr_core::parameters::IndexedArrayParameter`] containing the `returned_metrics`
 /// values.
 #[skip_serializing_none]
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct MultiThresholdParameter {
     pub meta: NamedMeta,

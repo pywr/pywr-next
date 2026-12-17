@@ -23,7 +23,7 @@ pub use pywr_output_metadata::{
     METRIC_EXTENSION_NAME, MetricColumnMetadata, SCENARIO_GROUPS_KEY, SCENARIOS_KEY, ScenarioGroupMetadata,
     ScenarioMetadata, VERSION_KEY,
 };
-use pywr_schema_macros::{PywrVisitPaths, PywrVisitReferences};
+use pywr_schema_macros::{PywrFromAllOtherVariants, PywrIntoType, PywrVisitPaths, PywrVisitReferences};
 use schemars::JsonSchema;
 #[cfg(feature = "core")]
 use std::path::Path;
@@ -39,7 +39,17 @@ use strum_macros::{Display, EnumDiscriminants, EnumIter, EnumString, IntoStaticS
     PywrVisitReferences,
     Display,
     EnumDiscriminants,
+    PywrFromAllOtherVariants,
+    PywrIntoType,
 )]
+#[pywr_from_all_other_variants(files(
+    "src/outputs/arrow_stream.rs",
+    "src/outputs/csv.rs",
+    "src/outputs/hdf.rs",
+    "src/outputs/memory.rs",
+    "src/outputs/parquet.rs",
+    "src/outputs/placeholder.rs",
+))]
 #[serde(tag = "type")]
 #[strum_discriminants(derive(Display, IntoStaticStr, EnumString, EnumIter))]
 #[strum_discriminants(name(OutputType))]

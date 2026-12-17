@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 /// combined with another schema that defines the actual parameter.
 ///
 /// Attempting to use this parameter in a model will result in an error.
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct PlaceholderParameter {
     pub meta: NamedMeta,
