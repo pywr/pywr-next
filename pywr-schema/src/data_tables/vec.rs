@@ -160,17 +160,25 @@ where
 
     // Read the next N-1 header rows
     for r in 1..N {
-        let next_headers = records.next();
-        if let Some(Ok(record)) = next_headers {
-            for (i, header) in record.iter().enumerate() {
-                col_headers[i].push(header.to_string());
+        match records.next() {
+            Some(Ok(record)) => {
+                for (i, header) in record.iter().enumerate() {
+                    col_headers[i].push(header.to_string());
+                }
             }
-        } else {
-            return Err(TableError::NotEnoughHeaderRows {
-                path: path.to_path_buf(),
-                found: r,
-                expected: N,
-            });
+            Some(Err(source)) => {
+                return Err(TableError::Csv {
+                    path: path.to_path_buf(),
+                    source,
+                });
+            }
+            None => {
+                return Err(TableError::NotEnoughHeaderRows {
+                    path: path.to_path_buf(),
+                    found: r,
+                    expected: N,
+                });
+            }
         }
     }
 
