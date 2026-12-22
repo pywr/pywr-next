@@ -341,6 +341,8 @@ pub enum ParameterProblem {
     MinValuesAboveWindow { min_values: u64, window_size: u64 },
     #[error("The `AnyNonZero` `tolerance` must not be negative.")]
     NegativeTolerance,
+    #[error("The `Percentile` `q` must be from 0 to 100.")]
+    PercentileOutOfRange,
     #[error("`min` is above `max`.")]
     MinAboveMax,
     #[error("`discount_rate` must be above -1.")]
