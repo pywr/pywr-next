@@ -23,6 +23,17 @@ pub struct DelayParameter {
     pub initial_value: f64,
 }
 
+impl Default for DelayParameter {
+    fn default() -> Self {
+        Self {
+            meta: NamedMeta::default(),
+            metric: Metric::default(),
+            delay: DEFAULT_DELAY,
+            initial_value: f64::default(),
+        }
+    }
+}
+
 #[cfg(feature = "core")]
 impl DelayParameter {
     pub fn add_to_network(
@@ -53,6 +64,17 @@ pub struct DelayIndexParameter {
     pub metric: IndexMetric,
     pub delay: NonZeroU64,
     pub initial_value: u64,
+}
+
+impl Default for DelayIndexParameter {
+    fn default() -> Self {
+        Self {
+            meta: NamedMeta::default(),
+            metric: IndexMetric::default(),
+            delay: DEFAULT_DELAY,
+            initial_value: u64::default(),
+        }
+    }
 }
 
 #[cfg(feature = "core")]

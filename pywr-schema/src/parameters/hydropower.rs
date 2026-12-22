@@ -41,7 +41,7 @@ use schemars::JsonSchema;
 /// ```json
 #[doc = include_str!("doc_examples/hydropower.json")]
 #[skip_serializing_none]
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct HydropowerTargetParameter {
     pub meta: NamedMeta,
