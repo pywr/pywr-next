@@ -2,6 +2,7 @@
 //! [`ParquetOutput`](super::ParquetOutput) outputs: one row per reporting period of the metric
 //! set (each timestep, or each completed aggregation period for an aggregated metric set), and one
 //! `FixedSizeList<Float64>` column per metric holding its value in each scenario.
+use super::metric_set::select_scenarios;
 use super::{MetricSetState, OutputMetric, jiff_datetime_to_arrow_timestamp_ms};
 use crate::models::RunMetadata;
 use crate::network::MetricSetIndex;
@@ -52,24 +53,39 @@ pub(super) struct PendingBatch {
 }
 
 impl PendingBatch {
-    /// Appends a row of the metric set's current values in every scenario, if it has any.
+    /// Appends a row of the metric set's current values in each scenario it saves, if it has any.
+    ///
+    /// `metric_set_states` has the states of every scenario of the domain, and `scenarios` the
+    /// positions of the `scenario_count` scenarios the metric set saves, or `None` if it saves
+    /// every scenario.
     pub(super) fn append(
         &mut self,
         metric_set_idx: MetricSetIndex,
         metric_set_states: &[Vec<MetricSetState>],
+        scenarios: Option<&[usize]>,
         metric_count: usize,
         scenario_count: usize,
     ) -> Result<(), MetricSetBatchError> {
         let mut time_start_end: Option<(DateTime, DateTime)> = None;
-        if metric_set_states.len() != scenario_count {
+        let saved_count = scenarios.map_or(metric_set_states.len(), <[usize]>::len);
+        if saved_count != scenario_count {
             return Err(MetricSetBatchError::ScenarioCount {
                 expected: scenario_count,
+                actual: saved_count,
+            });
+        }
+        // The positions are in increasing order, so only the last can be out of range.
+        if let Some(&last) = scenarios.and_then(<[usize]>::last)
+            && last >= metric_set_states.len()
+        {
+            return Err(MetricSetBatchError::ScenarioCount {
+                expected: last + 1,
                 actual: metric_set_states.len(),
             });
         }
         let mut all_values: Vec<Option<f64>> = Vec::with_capacity(metric_count * scenario_count);
 
-        for scenario_states in metric_set_states.iter() {
+        for scenario_states in select_scenarios(metric_set_states, scenarios) {
             let values = scenario_states
                 .get(*metric_set_idx.deref())
                 .ok_or(MetricSetBatchError::MetricSetIndexNotFound { index: metric_set_idx })?
@@ -122,11 +138,13 @@ impl PendingBatch {
 }
 
 /// The schema of an Arrow output of a metric set. `network_name` is the name of the metric set's
-/// network in a multi-network model, recorded with each metric column.
+/// network in a multi-network model, recorded with each metric column. `scenarios` are the
+/// positions in `scenario_domain` of the scenarios the metric set saves, or `None` for all of them.
 pub(super) fn make_schema(
     metric_set_name: &str,
     network_name: Option<&str>,
     scenario_domain: &ScenarioDomain,
+    scenarios: Option<&[usize]>,
     run_metadata: Option<&RunMetadata>,
     metrics: &[OutputMetric],
 ) -> Schema {
@@ -136,7 +154,8 @@ pub(super) fn make_schema(
     ];
     let mut used_names = HashMap::<String, usize>::new();
 
-    let scenario_count = i32::try_from(scenario_domain.len()).expect("scenario count must fit in Arrow list size");
+    let scenario_count = scenarios.map_or(scenario_domain.len(), <[usize]>::len);
+    let scenario_count = i32::try_from(scenario_count).expect("scenario count must fit in Arrow list size");
     for metric in metrics {
         let base_name = format!("{}.{}", metric_set_name, metric.fully_qualified_name());
         let count = used_names.entry(base_name.clone()).or_default();
@@ -157,9 +176,7 @@ pub(super) fn make_schema(
 
     let mut metadata = Metadata::new();
     metadata.insert(VERSION_KEY, env!("CARGO_PKG_VERSION"));
-    let scenarios: Vec<_> = scenario_domain
-        .indices()
-        .iter()
+    let scenarios: Vec<_> = select_scenarios(scenario_domain.indices(), scenarios)
         .map(|s| ScenarioMetadata {
             simulation_id: s.simulation_id(),
             simulation_indices: s.simulation_indices().to_vec(),
@@ -296,14 +313,14 @@ pub(super) mod tests {
     #[test]
     fn schema_records_run_metadata_only_when_given() {
         let domain = crate::test_utils::default_domain();
-        let schema = make_schema("outputs", None, domain.scenarios(), None, &[]);
+        let schema = make_schema("outputs", None, domain.scenarios(), None, None, &[]);
         assert!(!schema.metadata().contains_key(RUN_METADATA_KEY));
 
         let run_metadata = RunMetadata {
             run_name: Some("baseline".to_string()),
             ..Default::default()
         };
-        let schema = make_schema("outputs", None, domain.scenarios(), Some(&run_metadata), &[]);
+        let schema = make_schema("outputs", None, domain.scenarios(), None, Some(&run_metadata), &[]);
         let recorded: RunMetadata = serde_json::from_str(&schema.metadata()[RUN_METADATA_KEY]).unwrap();
         assert_eq!(recorded, run_metadata);
     }

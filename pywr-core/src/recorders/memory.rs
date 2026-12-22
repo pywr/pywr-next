@@ -588,7 +588,15 @@ impl Recorder for MemoryRecorder {
         &self,
         context: RecorderSetupContext<'_>,
     ) -> Result<Option<Box<dyn RecorderInternalState>>, RecorderSetupError> {
-        let data = InternalState::new(context.domain.scenarios().len());
+        let metric_set =
+            context
+                .network
+                .get_metric_set(self.metric_set_idx)
+                .ok_or(RecorderSetupError::MetricSetIndexNotFound {
+                    index: self.metric_set_idx,
+                })?;
+        // Only the scenarios the metric set saves are kept.
+        let data = InternalState::new(metric_set.saved_scenario_count(context.domain.scenarios().len()));
 
         Ok(Some(Box::new(data)))
     }
@@ -597,15 +605,24 @@ impl Recorder for MemoryRecorder {
         &self,
         _timestep: &Timestep,
         _scenario_indices: &[ScenarioIndex],
-        _network: &Network,
+        network: &Network,
         _state: &[State],
         metric_set_states: &[Vec<MetricSetState>],
         internal_state: &mut Option<Box<dyn RecorderInternalState>>,
     ) -> Result<(), RecorderSaveError> {
         let internal_state = downcast_internal_state_mut::<InternalState>(internal_state);
 
-        // Iterate through all of the scenario's state
-        for (ms_scenario_states, scenario_data) in metric_set_states.iter().zip(internal_state.data.iter_mut()) {
+        let metric_set =
+            network
+                .get_metric_set(self.metric_set_idx)
+                .ok_or(RecorderSaveError::MetricSetIndexNotFound {
+                    index: self.metric_set_idx,
+                })?;
+
+        // Iterate through the state of each scenario the metric set saves
+        for (ms_scenario_states, scenario_data) in
+            metric_set.saved(metric_set_states).zip(internal_state.data.iter_mut())
+        {
             let metric_set_state = ms_scenario_states.get(*self.metric_set_idx.deref()).ok_or_else(|| {
                 RecorderSaveError::MetricSetIndexNotFound {
                     index: self.metric_set_idx,
@@ -636,8 +653,10 @@ impl Recorder for MemoryRecorder {
                     index: self.metric_set_idx,
                 })?;
 
-        // Iterate through all of the scenario's state
-        for (ms_scenario_states, scenario_data) in metric_set_states.iter().zip(internal_state.data.iter_mut()) {
+        // Iterate through the state of each scenario the metric set saves
+        for (ms_scenario_states, scenario_data) in
+            metric_set.saved(metric_set_states).zip(internal_state.data.iter_mut())
+        {
             let metric_set_state = ms_scenario_states.get(*self.metric_set_idx.deref()).ok_or_else(|| {
                 RecorderFinaliseError::MetricSetIndexNotFound {
                     index: self.metric_set_idx,
@@ -651,7 +670,7 @@ impl Recorder for MemoryRecorder {
 
         let result = MemoryRecorderResult {
             meta: self.meta.clone(),
-            scenario_indices: scenario_indices.to_vec(),
+            scenario_indices: metric_set.saved(scenario_indices).cloned().collect(),
             metric_names: metric_set.metrics().iter().map(|m| m.name().to_string()).collect(),
             metric_attrs: metric_set.metrics().iter().map(|m| m.attribute().to_string()).collect(),
             data: internal_state.data,

@@ -232,6 +232,8 @@ struct Internal {
     pending: PendingBatch,
     writer: BatchWriter,
     metric_count: usize,
+    /// The positions of the scenarios the metric set saves, or `None` for all of them.
+    scenarios: Option<Vec<usize>>,
     scenario_count: usize,
 }
 
@@ -348,10 +350,11 @@ impl Recorder for ArrowStreamOutput {
             metric_set.name(),
             network.name(),
             domain.scenarios(),
+            metric_set.scenario_positions(),
             context.run_metadata,
             metric_set.metrics(),
         ));
-        let scenario_count = domain.scenarios().len();
+        let scenario_count = metric_set.saved_scenario_count(domain.scenarios().len());
         let writer = match &self.sink {
             ArrowStreamSink::File(filename) => self.spawn_file_writer(filename, schema, scenario_count)?,
             ArrowStreamSink::Memory => {
@@ -371,6 +374,7 @@ impl Recorder for ArrowStreamOutput {
             pending: PendingBatch::default(),
             writer,
             metric_count: metric_set.metrics().len(),
+            scenarios: metric_set.scenario_positions().map(<[usize]>::to_vec),
             scenario_count,
         })))
     }
@@ -391,6 +395,7 @@ impl Recorder for ArrowStreamOutput {
             .append(
                 self.metric_set_idx,
                 metric_set_states,
+                internal.scenarios.as_deref(),
                 internal.metric_count,
                 internal.scenario_count,
             )
@@ -431,6 +436,7 @@ impl Recorder for ArrowStreamOutput {
             .append(
                 self.metric_set_idx,
                 metric_set_states,
+                internal.scenarios.as_deref(),
                 internal.metric_count,
                 internal.scenario_count,
             )

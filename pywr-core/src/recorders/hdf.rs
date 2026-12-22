@@ -5,6 +5,7 @@ use super::{
 };
 use crate::network::{MetricSetIndex, Network, ResolutionMaps};
 use crate::recorders::RecorderSetupContext;
+use crate::recorders::metric_set::select_scenarios;
 use crate::scenario::{ScenarioDomain, ScenarioIndex};
 use crate::state::State;
 use hdf5_metno::types::StringError;
@@ -101,7 +102,13 @@ impl Recorder for HDF5Recorder {
         })?;
 
         write_pywr_metadata(&file)?;
-        write_scenarios_metadata(&file, domain.scenarios())?;
+        let metric_set = network
+            .get_metric_set(self.metric_set_idx)
+            .ok_or(Hdf5Error::MetricSetIndexNotFound {
+                index: self.metric_set_idx,
+            })?;
+
+        write_scenarios_metadata(&file, domain.scenarios(), metric_set.scenario_positions())?;
 
         // Create the time table
         let dates: Array1<_> = domain.time().timesteps().iter().map(DateTime::from_timestamp).collect();
@@ -114,15 +121,13 @@ impl Recorder for HDF5Recorder {
                 source,
             })?;
 
-        let shape = (domain.time().len(), domain.scenarios().len());
+        // Only the scenarios the metric set saves are written.
+        let shape = (
+            domain.time().len(),
+            metric_set.saved_scenario_count(domain.scenarios().len()),
+        );
 
         let root_grp = file.deref();
-
-        let metric_set = network
-            .get_metric_set(self.metric_set_idx)
-            .ok_or(Hdf5Error::MetricSetIndexNotFound {
-                index: self.metric_set_idx,
-            })?;
 
         let mut datasets = Vec::new();
 
@@ -138,7 +143,7 @@ impl Recorder for HDF5Recorder {
     fn save(
         &self,
         timestep: &Timestep,
-        scenario_indices: &[ScenarioIndex],
+        _scenario_indices: &[ScenarioIndex],
         network: &Network,
         state: &[State],
         _metric_set_states: &[Vec<MetricSetState>],
@@ -153,11 +158,10 @@ impl Recorder for HDF5Recorder {
             })?;
 
         for (dataset, metric) in internal.datasets.iter_mut().zip(metric_set.metrics()) {
-            // Combine all the values for metric across all of the scenarios
-            let values = scenario_indices
-                .iter()
-                .zip(state)
-                .map(|(_, s)| metric.get_value(network, s))
+            // Combine the values for metric across the scenarios the metric set saves
+            let values = metric_set
+                .saved(state)
+                .map(|s| metric.get_value(network, s))
                 .collect::<Result<Vec<_>, _>>()?;
 
             dataset
@@ -339,8 +343,13 @@ pub struct H5ScenarioIndex {
 /// Write scenario metadata to the HDF5 file.
 ///
 /// This function will create the `/scenarios` group in the HDF5 file and write the scenario
-/// groups and indices into `/scenarios/groups` and `/scenarios/indices` respectively.
-fn write_scenarios_metadata(file: &hdf5_metno::File, domain: &ScenarioDomain) -> Result<(), Hdf5Error> {
+/// groups and indices into `/scenarios/groups` and `/scenarios/indices` respectively. Only the
+/// scenarios at `positions` in the domain are written, or all of them if it is `None`.
+fn write_scenarios_metadata(
+    file: &hdf5_metno::File,
+    domain: &ScenarioDomain,
+    positions: Option<&[usize]>,
+) -> Result<(), Hdf5Error> {
     // Create the scenario group and associated datasets
     let grp = require_group(file.deref(), "scenarios")?;
 
@@ -367,9 +376,7 @@ fn write_scenarios_metadata(file: &hdf5_metno::File, domain: &ScenarioDomain) ->
             source,
         })?;
 
-    let scenarios: Array1<H5ScenarioIndex> = domain
-        .indices()
-        .iter()
+    let scenarios: Array1<H5ScenarioIndex> = select_scenarios(domain.indices(), positions)
         .map(|s| {
             let indices = hdf5_metno::types::VarLenArray::from_slice(s.simulation_indices());
             let label = hdf5_metno::types::VarLenUnicode::from_str(&s.label()).map_err(|source| {
