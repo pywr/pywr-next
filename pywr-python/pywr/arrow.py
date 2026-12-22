@@ -244,6 +244,10 @@ class ScenarioMetadata:
     simulation_id: int
     simulation_indices: list[int]
     scenario_labels: list[str]
+    # The index in each group as defined in the model's schema, which differs from
+    # `simulation_indices` when a subset of a group is simulated. `None` for outputs written
+    # before it was recorded.
+    schema_indices: list[int] | None = None
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> ScenarioMetadata:
@@ -265,7 +269,17 @@ class ScenarioMetadata:
             not isinstance(label, str) for label in value["scenario_labels"]
         ):
             raise TypeError("Pywr scenario scenario_labels must be a list of strings")
-        return cls(**{field: value[field] for field in required})
+        schema_indices = value.get("schema_indices")
+        if schema_indices is not None and (
+            not isinstance(schema_indices, list)
+            or any(type(index) is not int or index < 0 for index in schema_indices)
+        ):
+            raise TypeError(
+                "Pywr scenario schema_indices must be a list of nonnegative integers"
+            )
+        return cls(
+            **{field: value[field] for field in required}, schema_indices=schema_indices
+        )
 
 
 @dataclass(frozen=True, slots=True)
