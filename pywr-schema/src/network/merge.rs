@@ -18,6 +18,8 @@ pub enum NetworkMergeError {
     DuplicateOutputName(String),
     #[error("Duplicate metric found when merging metric sets with name `{0}`")]
     DuplicateMetric(String),
+    #[error("Different `scenarios` found when merging metric sets with name `{0}`")]
+    ConflictingMetricSetScenarios(String),
 }
 
 /// Options for merging two [`NetworkSchema`] networks together.
@@ -41,7 +43,9 @@ impl NetworkSchema {
     /// placeholder types (e.g. [`crate::nodes::PlaceholderNode`]) are replaced.
     ///
     /// Metric sets are merged by name, with the metrics of any metric sets with the same name being
-    /// combined. Other information in the metric set (e.g. filters) is **not** merged.
+    /// combined. An error is returned if the other metric set has `scenarios` that differ from those of
+    /// the existing one; if it has none, the existing `scenarios` apply to the combined metrics. Other
+    /// information in the metric set (e.g. filters) is **not** merged.
     ///
     /// If an error occurs during the merge, the network will be left in a partially merged state.
     /// It is recommended to clone the network before merging if you want to keep the original network
@@ -233,6 +237,11 @@ impl NetworkSchema {
                 let name = ms.name().to_string();
                 match self.get_metric_set_by_name_mut(ms.name()) {
                     Some(existing_ms) => {
+                        // Saving different scenarios for the metrics of each set is not possible.
+                        if ms.scenarios.is_some() && ms.scenarios != existing_ms.scenarios {
+                            return Err(NetworkMergeError::ConflictingMetricSetScenarios(name));
+                        }
+
                         if let Some(incoming) = ms.meta.provenance.clone() {
                             match &mut existing_ms.meta.provenance {
                                 Some(existing) => existing.merge(*incoming),
@@ -467,6 +476,36 @@ mod tests {
                 .and_then(|ms| ms.metrics.as_ref())
                 .is_some_and(|metrics| metrics.is_empty())
         );
+    }
+
+    /// The `scenarios` of a merged metric set must match those of the existing one, or be omitted.
+    #[test]
+    fn test_merge_metric_set_scenarios() {
+        let network = |index: Option<usize>| {
+            let scenarios = index.map_or(String::new(), |index| {
+                format!(
+                    r#", "scenarios": [{{ "group": "a", "subset": {{ "type": "Indices", "indices": [{index}] }} }}]"#
+                )
+            });
+            parse_network(&format!(
+                r#"{{ "nodes": [], "edges": [], "metric_sets": [{{ "meta": {{ "name": "main" }}{scenarios} }}] }}"#
+            ))
+        };
+        let options = NetworkMergeOptions::default();
+
+        for (existing, incoming) in [(None, None), (Some(0), Some(0)), (Some(0), None)] {
+            let mut base = network(existing);
+            let expected = base.get_metric_set_by_name("main").unwrap().scenarios.clone();
+            base.merge(network(incoming), &options).expect("Merge should succeed");
+            assert_eq!(base.get_metric_set_by_name("main").unwrap().scenarios, expected);
+        }
+
+        for (existing, incoming) in [(Some(0), Some(1)), (None, Some(0))] {
+            let err = network(existing)
+                .merge(network(incoming), &options)
+                .expect_err("Merge should fail when the scenarios differ");
+            assert!(matches!(err, NetworkMergeError::ConflictingMetricSetScenarios(name) if name == "main"));
+        }
     }
 
     #[test]

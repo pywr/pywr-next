@@ -271,7 +271,7 @@ impl MetricSetFilters {
 ///
 /// The `subset` chooses scenarios of the group as defined in the model's scenario domain: by
 /// slice, index or label, in the same way as a scenario group's own subset.
-#[derive(Deserialize, Serialize, Debug, Clone, JsonSchema)]
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MetricSetScenarios {
     /// The name of the scenario group.
@@ -280,7 +280,16 @@ pub struct MetricSetScenarios {
 }
 
 impl crate::visit::VisitPaths for MetricSetScenarios {}
-impl VisitReferences for MetricSetScenarios {}
+
+impl VisitReferences for MetricSetScenarios {
+    fn visit_references<F: FnMut(Reference<'_>)>(&self, visitor: &mut F) {
+        visitor(Reference::ScenarioGroup(&self.group));
+    }
+
+    fn visit_references_mut<F: FnMut(ReferenceMut<'_>)>(&mut self, visitor: &mut F) {
+        visitor(ReferenceMut::ScenarioGroup(&mut self.group));
+    }
+}
 
 #[cfg(feature = "core")]
 impl From<&MetricSetScenarios> for pywr_core::scenario::ScenarioGroupSelection {

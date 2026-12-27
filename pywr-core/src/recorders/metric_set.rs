@@ -188,7 +188,7 @@ impl MetricSet {
             return Ok(());
         }
 
-        // Combine all the values for metric across all of the scenarios
+        // The value of each metric in this scenario
         let values: Vec<PeriodValue<f64>> = self
             .metrics
             .iter()
