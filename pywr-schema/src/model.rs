@@ -1049,14 +1049,14 @@ pub enum MultiNetworkModelSchemaBuildError {
 /// information and data is between the linear program solves via the user defined transfers.
 ///
 /// Configuring a model like this maybe be beneficial in the following cases:
-///   1. Represent separate systems with limited and/or prescribed connectivity. For example,
-///     linking networks from two suppliers connected by a strategic transfer.
-///   2. Have important validated behaviour of the allocation that should be retained. If the
-///     networks (linear programs) were combined into a single model, the allocation routine could
-///     produce different results (i.e. penalty costs from one model influencing another).
-///   2. Are very large and/or complex to control model run times. The run time of a
-///     [`MultiNetworkModelSchema`] is roughly the sum of the individual networks. Whereas the time
-///     solve a large linear program combining all the networks could be significantly longer.
+/// 1. Represent separate systems with limited and/or prescribed connectivity. For example,
+///    linking networks from two suppliers connected by a strategic transfer.
+/// 2. Have important validated behaviour of the allocation that should be retained. If the
+///    networks (linear programs) were combined into a single model, the allocation routine could
+///    produce different results (i.e. penalty costs from one model influencing another).
+/// 3. Are very large and/or complex to control model run times. The run time of a
+///    [`MultiNetworkModelSchema`] is roughly the sum of the individual networks. Whereas the time
+///    solve a large linear program combining all the networks could be significantly longer.
 ///
 /// # Example
 ///

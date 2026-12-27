@@ -2134,7 +2134,6 @@ version = "2.0.0-rc4"
 dependencies = [
  "arrow",
  "bytes",
- "chrono",
  "csv",
  "digest",
  "digest-io",
