@@ -13,9 +13,9 @@ categories.workspace = true
 
 [features]
 default = ["pyo3"]
-clp = ["dep:coin-or-sys", "coin-or-sys/clp"]
-cbc = ["dep:coin-or-sys", "coin-or-sys/cbc"]
-highs = ["dep:highs-sys"]
+clp = ["dep:coin-or-sys", "dep:libc", "coin-or-sys/clp"]
+cbc = ["dep:coin-or-sys", "dep:libc", "coin-or-sys/cbc"]
+highs = ["dep:highs-sys", "dep:libc"]
 ipm-ocl = ["dep:ipm-ocl", "dep:ocl"]
 ipm-simd = ["dep:ipm-simd", "dep:wide"]
 microlp = ["dep:microlp"]
@@ -38,7 +38,7 @@ highs-sys = { workspace = true, optional = true }
 ipm-ocl = { path = "../ipm-ocl", optional = true }
 ipm-simd = { path = "../ipm-simd", optional = true }
 jiff = { workspace = true }
-libc = { workspace = true }
+libc = { workspace = true, optional = true }
 log = { workspace = true }
 microlp = { workspace = true, optional = true }
 nalgebra = { workspace = true }
@@ -49,7 +49,6 @@ parquet = { workspace = true }
 pyo3 = { workspace = true, features = ["jiff-02", "macros"], optional = true }
 pywr-output-metadata = { path = "../pywr-output-metadata", features = ["arrow"] }
 rand = { workspace = true }
-rand_chacha = { workspace = true }
 rand_distr = { workspace = true }
 rayon = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
@@ -69,6 +68,7 @@ parquet = { workspace = true, features = ["zstd"] }
 
 [dev-dependencies]
 criterion = { workspace = true, features = ["html_reports"] }
+rand_chacha = { workspace = true }
 
 [[bench]]
 name = "random_models"
