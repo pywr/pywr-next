@@ -163,6 +163,7 @@ pub(super) fn make_schema(
         .map(|s| ScenarioMetadata {
             simulation_id: s.simulation_id(),
             simulation_indices: s.simulation_indices().to_vec(),
+            schema_indices: Some(s.schema_indices().to_vec()),
             scenario_labels: s.labels().to_vec(),
         })
         .collect();

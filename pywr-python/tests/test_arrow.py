@@ -153,6 +153,11 @@ def test_metric_extension_registration_is_idempotent():
             b'[{"simulation_id":true,"simulation_indices":[0],"scenario_labels":["a"]}]',
             "nonnegative integer",
         ),
+        (
+            b"PYWR_SCENARIOS",
+            b'[{"simulation_id":0,"simulation_indices":[0],"schema_indices":[-1],"scenario_labels":["a"]}]',
+            "schema_indices",
+        ),
         (b"PYWR_SCENARIO_GROUPS", b'[{"name":"case","size":0}]', "positive integer"),
         (b"PYWR_SCENARIO_GROUPS", b"not json", "UTF-8 JSON"),
     ],
@@ -161,6 +166,17 @@ def test_scenario_metadata_rejects_invalid_values(key, value, error):
     reader = get_scenarios if key == b"PYWR_SCENARIOS" else get_scenario_groups
     with pytest.raises((TypeError, ValueError), match=error):
         reader(pa.schema([], metadata={key: value}))
+
+
+def test_scenario_metadata_reads_schema_indices_when_present():
+    metadata = {
+        b"PYWR_SCENARIOS": b'[{"simulation_id":0,"simulation_indices":[0],"schema_indices":[2],"scenario_labels":["c"]},'
+        b'{"simulation_id":1,"simulation_indices":[1],"scenario_labels":["d"]}]'
+    }
+    assert get_scenarios(pa.schema([], metadata=metadata)) == [
+        ScenarioMetadata(0, [0], ["c"], schema_indices=[2]),
+        ScenarioMetadata(1, [1], ["d"]),
+    ]
 
 
 def test_scenario_metadata_requires_schema_entries():

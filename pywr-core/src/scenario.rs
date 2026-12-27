@@ -647,6 +647,13 @@ impl ScenarioIndex {
         &self.labels
     }
 
+    /// The index of the scenario in each group, as defined in the original schema. This
+    /// differs from [`Self::simulation_indices`] when a subset of the schema's scenarios is run.
+    #[must_use]
+    pub fn schema_indices(&self) -> &[usize] {
+        self.schema.as_ref().map_or(&self.core.indices, |s| &s.indices)
+    }
+
     #[must_use]
     pub fn schema_index_for_group(&self, group_index: usize) -> usize {
         self.schema
