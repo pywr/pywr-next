@@ -364,7 +364,20 @@ mod tests {
         };
 
         let cases = [
-            // 29 February comes every four years.
+            (
+                VirtualNodeType::VirtualStorage,
+                json!({ "reset": { "type": "Monthly", "months": 3, "initial_months": 2 } }),
+                vec![],
+            ),
+            (
+                VirtualNodeType::VirtualStorage,
+                json!({ "reset": { "type": "Monthly", "months": 3, "initial_months": 3 } }),
+                vec![InitialMonthsTooLarge {
+                    initial_months: 3,
+                    months: 3,
+                }],
+            ),
+            // 29 February is a date, although not in every year.
             (
                 VirtualNodeType::VirtualStorage,
                 json!({ "reset": { "type": "Annual", "day": 29, "month": 2 } }),

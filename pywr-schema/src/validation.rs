@@ -413,6 +413,8 @@ pub enum VirtualNodeProblem {
         day: i8,
         month: i8,
     },
+    #[error("`initial_months` ({initial_months}) must be less than `months` ({months}).")]
+    InitialMonthsTooLarge { initial_months: u8, months: u8 },
     #[error(
         "The `Proportion` relationship has {factors} factor(s) for {members} member(s), but needs one fewer factor than members."
     )]
