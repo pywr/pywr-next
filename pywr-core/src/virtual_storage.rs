@@ -318,6 +318,8 @@ pub enum VirtualStorageReset {
 }
 
 /// When resetting the virtual storage volume, this enum defines how much volume to set.
+///
+/// This doesn't apply to the first time-step, which always starts from the initial volume.
 #[derive(Debug, Clone)]
 pub enum VirtualStorageResetVolume {
     Initial,
@@ -461,23 +463,24 @@ impl VirtualStorageNode {
             let max_volume = self.get_max_volume(state)?;
             let initial_volume = self.initial_volume.get_absolute_initial_volume(max_volume, state)?;
 
+            // The first time-step always starts from the initial volume
             let reset_volume = match &self.reset_volume {
-                VirtualStorageResetVolume::Max => max_volume,
-                VirtualStorageResetVolume::Initial => initial_volume,
+                VirtualStorageResetVolume::Max if !timestep.is_first() => max_volume,
+                VirtualStorageResetVolume::Max | VirtualStorageResetVolume::Initial => initial_volume,
             };
 
             state.reset_virtual_storage_node_volume(self.meta.index(), reset_volume, timestep, max_volume)?;
 
             // Reset the rolling history if defined
             if let Some(window) = self.rolling_window {
-                // Initially the missing volume is distributed evenly across the window
-                let initial_flow = (max_volume - initial_volume) / window.get() as f64;
-                state.reset_virtual_storage_history(self.meta.index(), initial_flow)?;
+                // The volume missing after the reset is distributed evenly across the window
+                let volume_per_timestep = (max_volume - reset_volume) / window.get() as f64;
+                state.reset_virtual_storage_history(self.meta.index(), volume_per_timestep)?;
             }
         }
-        // Recover any historical flows from a rolling window
+        // Recover the oldest volume from a rolling window
         if self.rolling_window.is_some() {
-            state.recover_virtual_storage_last_historical_flow(self.meta.index(), timestep)?;
+            state.recover_virtual_storage_last_historical_volume(self.meta.index(), timestep)?;
         }
 
         Ok(())
@@ -527,7 +530,7 @@ fn months_since_last_reset(current: &DateTime, last_reset: &DateTime) -> i32 {
 #[cfg(test)]
 mod tests {
     use crate::metric::UnresolvedMetricF64;
-    use crate::models::ModelBuilder;
+    use crate::models::{ModelBuilder, ModelDomainBuilder};
     use crate::network::{NetworkBuildError, NetworkBuilder};
     use crate::node::{
         CostAggFunc, NodeBuilder, NodeBuilderError, NodeType, UnresolvedNode, UnresolvedStorageInitialVolume,
@@ -541,7 +544,7 @@ mod tests {
         VirtualStorageActivePeriod, VirtualStorageNodeBuilder, VirtualStorageNodeBuilderError, VirtualStorageReset,
         VirtualStorageResetVolume, months_since_last_reset,
     };
-    use jiff::civil::date;
+    use jiff::civil::{Date, date};
     use ndarray::Array;
     use std::collections::HashMap;
     use std::num::{NonZeroU64, NonZeroUsize};
@@ -1109,6 +1112,115 @@ mod tests {
 
         // Test all solvers
         run_all_solvers(&model, &["ipm-ocl-f64", "ipm-simd"], &[], &[]);
+    }
+
+    /// Run a model with a virtual storage that has a maximum volume of 100, an initial volume of 80
+    /// and a rolling window of 4 time-steps, and check its volume at the end of each time-step.
+    ///
+    /// The input can supply `max_flow`, all of which is demanded.
+    fn assert_rolling_volume(
+        time: TimeDomainBuilder,
+        reset: VirtualStorageReset,
+        reset_volume: VirtualStorageResetVolume,
+        max_flow: f64,
+        expected: fn(&Timestep, &ScenarioIndex) -> f64,
+    ) {
+        let mut network_builder = NetworkBuilder::default();
+
+        let mut input = NodeBuilder::input(("input", "input"));
+        input.max_flow(max_flow.into());
+        network_builder.node(input);
+        let mut output = NodeBuilder::output(("output", "output"));
+        output.cost((-10.0).into());
+        network_builder.node(output);
+        network_builder.connect(("input", "input"), ("output", "output"));
+
+        let mut vs_builder = VirtualStorageNodeBuilder::new(
+            ("vs", "virtual_storage"),
+            &[("input", "input").into()],
+            &[1.0],
+            UnresolvedStorageInitialVolume::Absolute(80.0),
+            reset,
+            reset_volume,
+            VirtualStorageActivePeriod::Always,
+        );
+        vs_builder
+            .rolling_window(NonZeroUsize::new(4).unwrap())
+            .max_volume(100.0.into());
+        network_builder.virtual_storage_node(vs_builder);
+
+        network_builder.recorder(Box::new(AssertionFnRecorderBuilder::new(
+            "vs-volume",
+            UnresolvedMetricF64::VirtualStorageVolume(("vs", "virtual_storage").into()),
+            expected,
+        )));
+
+        let domain = ModelDomainBuilder::new(time).build().unwrap();
+        let model = ModelBuilder::new(domain, network_builder).build().unwrap();
+        run_all_solvers(&model, &["ipm-ocl-f64", "ipm-simd"], &[], &[]);
+    }
+
+    fn time_domain(end: Date, duration: TimestepDuration) -> TimeDomainBuilder {
+        TimeDomainBuilder::new(date(2021, 1, 1).at(0, 0, 0, 0), end.at(0, 0, 0, 0), duration)
+    }
+
+    /// The volume missing at the start is recovered evenly over the window, whatever the length of
+    /// the time-steps.
+    #[test]
+    fn test_rolling_window_recovers_initial_missing_volume() {
+        for (end, duration) in [
+            (date(2021, 1, 2), TimestepDuration::Hours(NonZeroU64::new(1).unwrap())),
+            (date(2021, 1, 10), TimestepDuration::Days(NonZeroU64::new(1).unwrap())),
+            (date(2021, 3, 1), TimestepDuration::Days(NonZeroU64::new(7).unwrap())),
+            // Time-steps with different lengths
+            (date(2021, 12, 1), TimestepDuration::Frequency("1mo".to_string())),
+        ] {
+            assert_rolling_volume(
+                time_domain(end, duration),
+                VirtualStorageReset::Never,
+                VirtualStorageResetVolume::Initial,
+                0.0,
+                |ts, _| (85.0 + 5.0 * ts.index as f64).min(100.0),
+            );
+        }
+    }
+
+    /// The first time-step starts from the initial volume, even when resets are to the maximum
+    /// volume. No volume is missing after such a reset, so there is none to recover.
+    #[test]
+    fn test_rolling_window_reset_to_max_volume() {
+        assert_rolling_volume(
+            time_domain(date(2021, 2, 10), TimestepDuration::Days(NonZeroU64::new(1).unwrap())),
+            // Reset while some of the initial missing volume is still to be recovered
+            VirtualStorageReset::DayOfYear { day: 3, month: 1 },
+            VirtualStorageResetVolume::Max,
+            0.0,
+            |ts, _| match ts.index {
+                0 => 85.0,
+                1 => 90.0,
+                _ => 100.0,
+            },
+        );
+    }
+
+    /// Used volume is recovered in full, and no more, when time-steps have different lengths.
+    #[test]
+    fn test_rolling_window_recovers_used_volume_with_uneven_timesteps() {
+        assert_rolling_volume(
+            time_domain(date(2021, 12, 1), TimestepDuration::Frequency("1mo".to_string())),
+            VirtualStorageReset::Never,
+            VirtualStorageResetVolume::Initial,
+            0.5,
+            |ts, _| {
+                // Half a unit per day over the last four months, including this one.
+                const DAYS: [f64; 12] = [31.0, 28.0, 31.0, 30.0, 31.0, 30.0, 31.0, 31.0, 30.0, 31.0, 30.0, 31.0];
+                let first = (ts.index + 1).saturating_sub(4);
+                let used = 0.5 * DAYS[first..=ts.index].iter().sum::<f64>();
+                // The part of the initial missing volume that is still to be recovered
+                let missing = (20.0 - 5.0 * (ts.index + 1) as f64).max(0.0);
+                100.0 - used - missing
+            },
+        );
     }
 
     #[test]

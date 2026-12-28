@@ -264,7 +264,9 @@ impl From<VirtualStorageCostAggregation> for pywr_core::node::CostAggFunc {
 /// - `Monthly`: The storage is reset every N months.
 /// - `Seasonal`: The storage is reset seasonally between a start and end date.
 ///
-/// If the `reset` field is specified, the `reset_volume` field determines the volume to reset to.
+/// The first time-step always starts from the volume in the `initial_volume` field, even if it is a
+/// reset date. If the `reset` field is specified, the `reset_volume` field determines the volume
+/// that later resets set.
 /// The choices in [`VirtualStorageResetVolume`] are:
 /// - `Initial`: The storage is reset to the initial volume specified in the `initial_volume` field.
 ///   This is the default if `reset_volume` is not specified.
