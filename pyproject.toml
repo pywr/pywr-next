@@ -50,7 +50,7 @@ dev = [
     "maturin>=1.16.0,<2.0",
 ]
 docs = [
-    "json-schema-for-humans>=1.4.1",
+    "json-schema-for-humans>=2.1.2",
     "pdoc",
 ]
 
