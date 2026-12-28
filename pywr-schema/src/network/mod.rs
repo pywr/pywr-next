@@ -19,7 +19,7 @@ use crate::outputs::Output;
 use crate::time_series::TimeSeries;
 #[cfg(feature = "core")]
 use crate::time_series::{LoadedTimeSeriesCollection, LoadedTimeSeriesCollectionError};
-use crate::v1::{ConversionData, TryIntoV2};
+use crate::v1::{ConversionData, TryIntoV2, is_constant_parameter};
 #[cfg(feature = "core")]
 use crate::validation::NetworkValidationError;
 use crate::visit::{Owner, Reference, ReferenceMut, VisitMetrics, VisitPaths, VisitReferences};
@@ -476,6 +476,13 @@ impl NetworkSchema {
         let mut errors = Vec::new();
         // We will use this to store any time series or parameters that are extracted from the v1 nodes
         let mut conversion_data = ConversionData::default();
+        conversion_data.constant_parameters = v1
+            .parameters
+            .iter()
+            .flat_map(|p| p.iter())
+            .filter(|p| is_constant_parameter(p))
+            .filter_map(|p| p.name().map(str::to_string))
+            .collect();
 
         let mut nodes = Vec::with_capacity(v1.nodes.as_ref().map(|n| n.len()).unwrap_or_default());
         let mut virtual_nodes = Vec::with_capacity(v1.nodes.as_ref().map(|n| n.len()).unwrap_or_default());

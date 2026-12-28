@@ -10,7 +10,7 @@
 //! It also tracks a count of unnamed parameters and time series. This is used during conversion
 //! of meta-data to provide a unique name for unnamed parameters and time series.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ConversionError;
 use crate::error::ComponentConversionError;
@@ -21,7 +21,8 @@ use crate::parameters::{ConstantFloatVec, Parameter};
 use crate::time_series::TimeSeries;
 use pywr_v1_schema::nodes::NodeMeta as NodeMetaV1;
 use pywr_v1_schema::parameters::{
-    ExternalDataRef, ParameterMeta as ParameterMetaV1, ParameterValue, ParameterValues, TableDataRef,
+    CoreParameter as CoreParameterV1, ExternalDataRef, Parameter as ParameterV1, ParameterMeta as ParameterMetaV1,
+    ParameterValue, ParameterValues, TableDataRef,
 };
 
 /// Counters for unnamed parameters and time series.
@@ -31,12 +32,28 @@ pub struct ConversionData {
     pub virtual_nodes: Vec<String>,
     pub parameters: Vec<Parameter>,
     pub time_series: Vec<TimeSeries>,
+    /// The names of the v1 model's constant parameters.
+    pub constant_parameters: HashSet<String>,
 }
 
 impl ConversionData {
     pub fn reset_count(&mut self) {
         self.unnamed_count = 0;
     }
+
+    /// Whether a v1 value is known not to change during a run.
+    fn is_constant(&self, value: &ParameterValue) -> bool {
+        match value {
+            ParameterValue::Constant(_) | ParameterValue::Table(_) => true,
+            ParameterValue::Reference(name) => self.constant_parameters.contains(name),
+            ParameterValue::Inline(parameter) => is_constant_parameter(parameter),
+        }
+    }
+}
+
+/// Whether a v1 parameter is a constant parameter.
+pub(crate) fn is_constant_parameter(parameter: &ParameterV1) -> bool {
+    matches!(parameter, ParameterV1::Core(p) if matches!(p.as_ref(), CoreParameterV1::Constant(_)))
 }
 
 pub trait TryFromV1<T>: Sized {
@@ -218,27 +235,31 @@ pub fn try_convert_node_meta(v1: NodeMetaV1) -> Result<NodeMeta, Box<ComponentCo
 }
 
 /// Helper function to convert initial storage from v1 to v2.
+///
+/// If both the absolute and proportional volumes are given then, as in v1, the proportional volume
+/// is used unless `v1_max_volume` is a parameter that can change during a run.
 pub fn try_convert_initial_storage(
     name: &str,
     attr: &str,
     v1_initial_volume: Option<f64>,
     v1_initial_volume_pc: Option<f64>,
+    v1_max_volume: Option<&ParameterValue>,
+    conversion_data: &ConversionData,
 ) -> Result<StorageInitialVolume, Box<ComponentConversionError>> {
-    let initial_volume = if let Some(volume) = v1_initial_volume {
-        StorageInitialVolume::Absolute { volume }
-    } else if let Some(proportion) = v1_initial_volume_pc {
-        StorageInitialVolume::Proportional { proportion }
-    } else {
-        return Err(Box::new(ComponentConversionError::Node {
+    match (v1_initial_volume, v1_initial_volume_pc) {
+        (Some(volume), Some(_)) if v1_max_volume.is_some_and(|v| !conversion_data.is_constant(v)) => {
+            Ok(StorageInitialVolume::Absolute { volume })
+        }
+        (_, Some(proportion)) => Ok(StorageInitialVolume::Proportional { proportion }),
+        (Some(volume), None) => Ok(StorageInitialVolume::Absolute { volume }),
+        (None, None) => Err(Box::new(ComponentConversionError::Node {
             attr: attr.to_string(),
             name: name.to_string(),
             error: ConversionError::MissingAttribute {
                 attrs: vec!["initial_volume".to_string(), "initial_volume_pc".to_string()],
             },
-        }));
-    };
-
-    Ok(initial_volume)
+        })),
+    }
 }
 
 pub fn try_convert_values(
@@ -316,8 +337,10 @@ pub fn try_convert_control_curves(
 
 #[cfg(test)]
 mod tests {
-    use super::convert_tags;
+    use super::{ConversionData, convert_tags, try_convert_initial_storage};
     use crate::ConversionError;
+    use crate::network::NetworkSchema;
+    use crate::nodes::{StorageInitialVolume, VirtualNode, VirtualStorageReset};
     use std::collections::HashMap;
 
     #[test]
@@ -337,5 +360,127 @@ mod tests {
         let tags = HashMap::from([("priority".to_string(), serde_json::json!(5))]);
         let err = convert_tags(Some(tags)).unwrap_err();
         assert!(matches!(err, ConversionError::UnexpectedType { .. }));
+    }
+
+    /// When both initial volumes are given, v1 uses the proportional one unless the maximum volume
+    /// can change during a run.
+    #[test]
+    fn initial_volume_choice_matches_v1() {
+        for (max_volume, expect_proportional) in [
+            (serde_json::json!(100.0), true),
+            (serde_json::json!("a-constant"), true),
+            (serde_json::json!({"type": "constant", "value": 100.0}), true),
+            (serde_json::json!("a-profile"), false),
+        ] {
+            let v1: pywr_v1_schema::PywrNetwork = serde_json::from_value(serde_json::json!({
+                "nodes": [{
+                    "name": "licence",
+                    "type": "annualvirtualstorage",
+                    "nodes": [],
+                    "max_volume": max_volume,
+                    "initial_volume": 80.0,
+                    "initial_volume_pc": 0.5
+                }],
+                "edges": [],
+                "parameters": {
+                    "a-constant": {"type": "constant", "value": 100.0},
+                    "a-profile": {"type": "monthlyprofile", "values": vec![100.0; 12]}
+                }
+            }))
+            .unwrap();
+
+            let (network, errors) = NetworkSchema::from_v1(v1);
+            assert!(errors.is_empty(), "{errors:?}");
+            let virtual_nodes = network.virtual_nodes.unwrap();
+            let VirtualNode::VirtualStorage(node) = &virtual_nodes[0] else {
+                panic!("Expected a virtual storage node");
+            };
+            match node.initial_volume {
+                StorageInitialVolume::Proportional { proportion } => {
+                    assert!(expect_proportional, "{max_volume}");
+                    assert_eq!(proportion, 0.5);
+                }
+                StorageInitialVolume::Absolute { volume } => {
+                    assert!(!expect_proportional, "{max_volume}");
+                    assert_eq!(volume, 80.0);
+                }
+            }
+        }
+    }
+
+    /// The outer `None` is a conversion error.
+    #[test]
+    fn initial_months_are_converted() {
+        for (months, v1_initial_months, expected) in [
+            (3, 0, Some(None)),
+            (3, 2, Some(Some(2))),
+            // v1 resets in the first time-step
+            (3, 3, Some(None)),
+            // v1 never resets
+            (3, 4, None),
+        ] {
+            let v1: pywr_v1_schema::PywrNetwork = serde_json::from_value(serde_json::json!({
+                "nodes": [{
+                    "name": "licence",
+                    "type": "monthlyvirtualstorage",
+                    "nodes": [],
+                    "max_volume": 100.0,
+                    "initial_volume": 80.0,
+                    "months": months,
+                    "initial_months": v1_initial_months
+                }],
+                "edges": []
+            }))
+            .unwrap();
+
+            let (network, errors) = NetworkSchema::from_v1(v1);
+            let converted = network.virtual_nodes.map(|nodes| match &nodes[0] {
+                VirtualNode::VirtualStorage(node) => match node.reset {
+                    Some(VirtualStorageReset::Monthly { initial_months, .. }) => initial_months,
+                    _ => panic!("Expected a monthly reset"),
+                },
+                _ => panic!("Expected a virtual storage node"),
+            });
+            assert_eq!(converted, expected, "initial_months: {v1_initial_months}");
+            assert_eq!(errors.is_empty(), expected.is_some());
+        }
+    }
+
+    /// v1 starts a rolling virtual storage empty when it has no initial volume.
+    #[test]
+    fn rolling_virtual_storage_without_initial_volume_is_empty() {
+        let v1: pywr_v1_schema::PywrNetwork = serde_json::from_value(serde_json::json!({
+            "nodes": [{
+                "name": "licence",
+                "type": "rollingvirtualstorage",
+                "nodes": [],
+                "max_volume": 100.0,
+                "timesteps": 30
+            }],
+            "edges": []
+        }))
+        .unwrap();
+
+        let (network, errors) = NetworkSchema::from_v1(v1);
+        assert!(errors.is_empty(), "{errors:?}");
+        let virtual_nodes = network.virtual_nodes.unwrap();
+        let VirtualNode::VirtualStorage(node) = &virtual_nodes[0] else {
+            panic!("Expected a virtual storage node");
+        };
+        assert!(matches!(node.initial_volume, StorageInitialVolume::Absolute { volume } if volume == 0.0));
+    }
+
+    #[test]
+    fn initial_volume_with_only_one_given() {
+        let data = ConversionData::default();
+        assert!(matches!(
+            try_convert_initial_storage("n", "a", Some(80.0), None, None, &data).unwrap(),
+            StorageInitialVolume::Absolute { .. }
+        ));
+        assert!(matches!(
+            try_convert_initial_storage("n", "a", None, Some(0.5), None, &data).unwrap(),
+            StorageInitialVolume::Proportional { .. }
+        ));
+        assert!(try_convert_initial_storage("n", "a", None, None, None, &data).is_err());
     }
 }

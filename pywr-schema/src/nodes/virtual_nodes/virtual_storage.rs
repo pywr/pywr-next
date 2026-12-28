@@ -621,12 +621,18 @@ impl TryFromV1<VirtualStorageNodeV1> for VirtualStorageNode {
     ) -> Result<Self, Self::Error> {
         let meta: NodeMeta = try_convert_node_meta(v1.meta)?;
 
+        let initial_volume = try_convert_initial_storage(
+            &meta.name,
+            "initial_volume",
+            v1.initial_volume,
+            v1.initial_volume_pc,
+            v1.max_volume.as_ref(),
+            conversion_data,
+        )?;
+
         let cost = try_convert_node_attr(&meta.name, "cost", v1.cost, parent_node, conversion_data)?;
         let max_volume = try_convert_node_attr(&meta.name, "max_volume", v1.max_volume, parent_node, conversion_data)?;
         let min_volume = try_convert_node_attr(&meta.name, "min_volume", v1.min_volume, parent_node, conversion_data)?;
-
-        let initial_volume =
-            try_convert_initial_storage(&meta.name, "initial_volume", v1.initial_volume, v1.initial_volume_pc)?;
 
         let nodes = v1.nodes.into_iter().map(|v| v.into()).collect();
 
@@ -659,12 +665,18 @@ impl TryFromV1<AnnualVirtualStorageNodeV1> for VirtualStorageNode {
     ) -> Result<Self, Self::Error> {
         let meta: NodeMeta = try_convert_node_meta(v1.meta)?;
 
+        let initial_volume = try_convert_initial_storage(
+            &meta.name,
+            "initial_volume",
+            v1.initial_volume,
+            v1.initial_volume_pc,
+            v1.max_volume.as_ref(),
+            conversion_data,
+        )?;
+
         let cost = try_convert_node_attr(&meta.name, "cost", v1.cost, parent_node, conversion_data)?;
         let max_volume = try_convert_node_attr(&meta.name, "max_volume", v1.max_volume, parent_node, conversion_data)?;
         let min_volume = try_convert_node_attr(&meta.name, "min_volume", v1.min_volume, parent_node, conversion_data)?;
-
-        let initial_volume =
-            try_convert_initial_storage(&meta.name, "initial_volume", v1.initial_volume, v1.initial_volume_pc)?;
 
         let nodes = v1.nodes.into_iter().map(|n| n.into()).collect();
 
@@ -706,12 +718,18 @@ impl TryFromV1<MonthlyVirtualStorageNodeV1> for VirtualStorageNode {
     ) -> Result<Self, Self::Error> {
         let meta: NodeMeta = try_convert_node_meta(v1.meta)?;
 
+        let initial_volume = try_convert_initial_storage(
+            &meta.name,
+            "initial_volume",
+            v1.initial_volume,
+            v1.initial_volume_pc,
+            v1.max_volume.as_ref(),
+            conversion_data,
+        )?;
+
         let cost = try_convert_node_attr(&meta.name, "cost", v1.cost, parent_node, conversion_data)?;
         let max_volume = try_convert_node_attr(&meta.name, "max_volume", v1.max_volume, parent_node, conversion_data)?;
         let min_volume = try_convert_node_attr(&meta.name, "min_volume", v1.min_volume, parent_node, conversion_data)?;
-
-        let initial_volume =
-            try_convert_initial_storage(&meta.name, "initial_volume", v1.initial_volume, v1.initial_volume_pc)?;
 
         let nodes = v1.nodes.into_iter().map(|n| n.into()).collect();
 
@@ -731,6 +749,23 @@ impl TryFromV1<MonthlyVirtualStorageNodeV1> for VirtualStorageNode {
             }));
         };
 
+        let initial_months = match v1.initial_months {
+            0 => None,
+            n if n < v1.months => Some(n),
+            // v1 resets in the first time-step, after which this is the same as zero.
+            n if n == v1.months => None,
+            // v1 never resets
+            _ => {
+                return Err(Box::new(ComponentConversionError::Node {
+                    name: meta.name,
+                    attr: "initial_months".to_string(),
+                    error: ConversionError::UnsupportedFeature {
+                        feature: "An `initial_months` greater than `months` is not supported".to_string(),
+                    },
+                }));
+            }
+        };
+
         let n = Self {
             meta,
             parameters: None,
@@ -742,10 +777,7 @@ impl TryFromV1<MonthlyVirtualStorageNodeV1> for VirtualStorageNode {
             // pywr v1 ignores virtual storage costs, so leave them off to keep its behaviour.
             cost_aggregation: None,
             initial_volume,
-            reset: Some(VirtualStorageReset::Monthly {
-                months,
-                initial_months: None,
-            }),
+            reset: Some(VirtualStorageReset::Monthly { months, initial_months }),
             reset_volume,
             window: None,
         };
@@ -763,12 +795,23 @@ impl TryFromV1<RollingVirtualStorageNodeV1> for VirtualStorageNode {
     ) -> Result<Self, Self::Error> {
         let meta: NodeMeta = try_convert_node_meta(v1.meta)?;
 
+        // Unlike the other virtual storage nodes, v1 starts this one empty if neither is given.
+        let v1_initial_volume = match (v1.initial_volume, v1.initial_volume_pc) {
+            (None, None) => Some(0.0),
+            (volume, _) => volume,
+        };
+        let initial_volume = try_convert_initial_storage(
+            &meta.name,
+            "initial_volume",
+            v1_initial_volume,
+            v1.initial_volume_pc,
+            v1.max_volume.as_ref(),
+            conversion_data,
+        )?;
+
         let cost = try_convert_node_attr(&meta.name, "cost", v1.cost, parent_node, conversion_data)?;
         let max_volume = try_convert_node_attr(&meta.name, "max_volume", v1.max_volume, parent_node, conversion_data)?;
         let min_volume = try_convert_node_attr(&meta.name, "min_volume", v1.min_volume, parent_node, conversion_data)?;
-
-        let initial_volume =
-            try_convert_initial_storage(&meta.name, "initial_volume", v1.initial_volume, v1.initial_volume_pc)?;
 
         let window = if let Some(days) = v1.days {
             if let Some(days) = NonZeroUsize::new(days as usize) {
@@ -835,12 +878,18 @@ impl TryFromV1<SeasonalVirtualStorageNodeV1> for VirtualStorageNode {
     ) -> Result<Self, Self::Error> {
         let meta: NodeMeta = try_convert_node_meta(v1.meta)?;
 
+        let initial_volume = try_convert_initial_storage(
+            &meta.name,
+            "initial_volume",
+            v1.initial_volume,
+            v1.initial_volume_pc,
+            v1.max_volume.as_ref(),
+            conversion_data,
+        )?;
+
         let cost = try_convert_node_attr(&meta.name, "cost", v1.cost, parent_node, conversion_data)?;
         let max_volume = try_convert_node_attr(&meta.name, "max_volume", v1.max_volume, parent_node, conversion_data)?;
         let min_volume = try_convert_node_attr(&meta.name, "min_volume", v1.min_volume, parent_node, conversion_data)?;
-
-        let initial_volume =
-            try_convert_initial_storage(&meta.name, "initial_volume", v1.initial_volume, v1.initial_volume_pc)?;
 
         let nodes = v1.nodes.into_iter().map(|n| n.into()).collect();
 
