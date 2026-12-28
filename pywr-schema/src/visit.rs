@@ -985,7 +985,10 @@ mod tests {
         "metric_sets": [
             {
                 "meta": { "name": "ms1" },
-                "metrics": [{ "type": "Parameter", "name": "metric-set-parameter" }]
+                "metrics": [{ "type": "Parameter", "name": "metric-set-parameter" }],
+                "scenarios": [
+                    { "group": "metric-set-scenario-group", "subset": { "type": "Indices", "indices": [0] } }
+                ]
             }
         ],
         "outputs": [
@@ -1003,7 +1006,7 @@ mod tests {
     /// Every reference in [`NETWORK_WITH_REFERENCES`], sorted. Definitions are absent: the metric
     /// set `ms1` is defined but never named, and the `edges` entry contributes only its endpoints.
     /// So is `time-series-column`, which resolves in the time series' own data.
-    const EXPECTED_REFERENCES: [&str; 27] = [
+    const EXPECTED_REFERENCES: [&str; 28] = [
         "Edge:metric-edge-from->metric-edge-to",
         "LocalParameter:index-metric-local-parameter",
         "LocalParameter:node-local-parameter",
@@ -1022,6 +1025,7 @@ mod tests {
         "Parameter:virtual-node-local-parameter",
         "ScenarioGroup:constant-scenario-group",
         "ScenarioGroup:memory-output-scenario-group",
+        "ScenarioGroup:metric-set-scenario-group",
         "ScenarioGroup:tables-array-scenario-group",
         "ScenarioGroup:time-series-columns-scenario-group",
         "Table:constant-scenario-values-table",
@@ -1163,6 +1167,7 @@ mod tests {
                 "edge \"edge-from->edge-to\": Node:edge-from",
                 "edge \"edge-from->edge-to\": Node:edge-to",
                 "metric set \"ms1\": Parameter:metric-set-parameter",
+                "metric set \"ms1\": ScenarioGroup:metric-set-scenario-group",
                 "node \"supply\": LocalParameter:node-local-parameter",
                 "node \"supply\": Parameter:node-parameter",
                 "node \"supply\": Table:node-table",

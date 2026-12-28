@@ -120,7 +120,8 @@ impl Recorder for CsvWideFmtOutput {
         let mut header_scenario = vec!["simulation_id".to_string()];
         let mut header_label = vec!["label".to_string()];
 
-        for scenario_index in domain.scenarios().indices().iter() {
+        // Only the scenarios the metric set saves have values.
+        for scenario_index in metric_set.saved(domain.scenarios().indices()) {
             // Repeat the names, sub-names and attributes for every scenario
             header_name.extend(names.clone());
             header_attribute.extend(attributes.clone());

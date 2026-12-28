@@ -81,6 +81,8 @@ struct Internal {
     /// Taken once to collect the error of a writer thread that has stopped.
     worker: Option<JoinHandle<Result<(), ParquetOutputError>>>,
     metric_count: usize,
+    /// The positions of the scenarios the metric set saves, or `None` for all of them.
+    scenarios: Option<Vec<usize>>,
     scenario_count: usize,
 }
 
@@ -169,6 +171,7 @@ impl ParquetOutput {
         Ok(internal.pending.append(
             self.metric_set_idx,
             metric_set_states,
+            internal.scenarios.as_deref(),
             internal.metric_count,
             internal.scenario_count,
         )?)
@@ -197,10 +200,11 @@ impl Recorder for ParquetOutput {
             metric_set.name(),
             network.name(),
             domain.scenarios(),
+            metric_set.scenario_positions(),
             context.run_metadata,
             metric_set.metrics(),
         ));
-        let scenario_count = domain.scenarios().len();
+        let scenario_count = metric_set.saved_scenario_count(domain.scenarios().len());
         let writer = self.create_writer(&schema)?;
         // Bounded, so a model that outpaces the encoder waits for it rather than queueing
         // the whole run in memory.
@@ -211,6 +215,7 @@ impl Recorder for ParquetOutput {
             sender,
             worker: Some(worker),
             metric_count: metric_set.metrics().len(),
+            scenarios: metric_set.scenario_positions().map(<[usize]>::to_vec),
             scenario_count,
         })))
     }
@@ -333,6 +338,7 @@ mod tests {
             sender,
             worker: Some(worker),
             metric_count: 2,
+            scenarios: None,
             scenario_count: 2,
         }
     }

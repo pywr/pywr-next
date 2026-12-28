@@ -184,26 +184,26 @@ impl From<TimeDomain> for pywr_core::timestep::TimeDomainBuilder {
     }
 }
 
-#[derive(serde::Deserialize, serde::Serialize, Clone, JsonSchema)]
+#[derive(serde::Deserialize, serde::Serialize, Clone, Debug, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScenarioGroupSlice {
     pub start: usize,
     pub end: usize,
 }
 
-#[derive(serde::Deserialize, serde::Serialize, Clone, JsonSchema)]
+#[derive(serde::Deserialize, serde::Serialize, Clone, Debug, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScenarioGroupIndices {
     pub indices: Vec<usize>,
 }
 
-#[derive(serde::Deserialize, serde::Serialize, Clone, JsonSchema)]
+#[derive(serde::Deserialize, serde::Serialize, Clone, Debug, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScenarioGroupLabels {
     pub labels: Vec<String>,
 }
 
-#[derive(serde::Deserialize, serde::Serialize, Clone, JsonSchema, Display, EnumDiscriminants)]
+#[derive(serde::Deserialize, serde::Serialize, Clone, Debug, PartialEq, JsonSchema, Display, EnumDiscriminants)]
 #[serde(tag = "type", deny_unknown_fields)]
 #[strum_discriminants(derive(Display, IntoStaticStr, EnumString, EnumIter))]
 #[strum_discriminants(name(ScenarioGroupSubsetType))]
@@ -1995,6 +1995,34 @@ mod tests {
                  - The parameter `inflow` refers to the scenario group `climate`, which the model's scenarios do not define."
             );
         }
+    }
+
+    /// A scenario group filtered by a metric set's `scenarios` must be defined.
+    #[test]
+    fn test_validate_model_checks_metric_set_scenario_groups() {
+        let mut schema: ModelSchema = serde_json::from_str(&model_str()).unwrap();
+        schema.scenarios = Some(scenarios(r#"{ "groups": [{ "name": "climate", "size": 2 }] }"#));
+        schema.network.metric_sets = Some(
+            serde_json::from_str(
+                r#"[{
+                    "meta": { "name": "outputs" },
+                    "scenarios": [
+                        { "group": "climate", "subset": { "type": "Indices", "indices": [0] } },
+                        { "group": "weather", "subset": { "type": "Indices", "indices": [0] } }
+                    ]
+                }]"#,
+            )
+            .unwrap(),
+        );
+
+        assert_eq!(
+            schema.validate().unwrap_err().scenarios,
+            vec![ScenarioProblem::UnknownGroupReference {
+                network: None,
+                owner: ProblemOwner::MetricSet("outputs".to_string()),
+                group: "weather".to_string(),
+            }]
+        );
     }
 
     /// A multi-network model checks the one scenario domain its networks share, and names the
