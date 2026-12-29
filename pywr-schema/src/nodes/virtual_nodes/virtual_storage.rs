@@ -56,10 +56,19 @@ pub struct AnnualReset {
 
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
+/// A season that starts and ends on the same dates each year.
+///
+/// The end date is the first day outside the season. For example, a season for April to September
+/// starts on 1 April and ends on 1 October. The season wraps around the year end if the end date is
+/// earlier in the year than the start date, and is the whole year if the two dates are the same.
 pub struct SeasonalReset {
+    /// The day of the month on which the season starts and the volume is reset.
     pub start_day: i8,
+    /// The month in which the season starts.
     pub start_month: i8,
+    /// The day of the month of the first day after the season.
     pub end_day: i8,
+    /// The month of the first day after the season.
     pub end_month: i8,
 }
 
@@ -72,23 +81,29 @@ pub struct SeasonalReset {
 #[strum_discriminants(name(VirtualStorageResetType))]
 pub enum VirtualStorageReset {
     Never,
-    /// Reset annually on a specific day and month.
+    /// Reset annually on a specific day and month, or in the first time-step after it if none falls
+    /// on that date. A reset on 29 February happens on 1 March in other years.
     Annual(AnnualReset),
     /// Reset every N months.
     Monthly {
         months: NonZeroU8,
+        /// The number of months of the first period that passed before the first time-step. This
+        /// brings the first reset forward, and must not be more than `months`. If it equals
+        /// `months`, the first reset is in the first time-step. The default is zero.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        initial_months: Option<u8>,
     },
     Seasonal(SeasonalReset),
 }
 
 impl VirtualStorageReset {
-    /// Check that each day and month make a date. Core matches them against each time-step's
-    /// date, so one that never comes means the store never resets.
+    /// Check that each day and month make a date, and that the first monthly period didn't end
+    /// before the model starts.
     pub fn validate(&self) -> Result<(), Vec<VirtualNodeProblem>> {
         let mut problems = Vec::new();
 
         let mut check = |day_field, month_field, day, month| {
-            // A leap year, so 29 February, which comes every four years, is a date.
+            // A leap year, so 29 February is a date.
             if Date::new(2016, month, day).is_err() {
                 problems.push(VirtualNodeProblem::NotADate {
                     day_field,
@@ -105,7 +120,17 @@ impl VirtualStorageReset {
                 check("start_day", "start_month", season.start_day, season.start_month);
                 check("end_day", "end_month", season.end_day, season.end_month);
             }
-            Self::Never | Self::Monthly { .. } => {}
+            Self::Monthly { months, initial_months } => {
+                if let Some(initial_months) = *initial_months
+                    && initial_months > months.get()
+                {
+                    problems.push(VirtualNodeProblem::InitialMonthsTooLarge {
+                        initial_months,
+                        months: months.get(),
+                    });
+                }
+            }
+            Self::Never => {}
         }
 
         if problems.is_empty() { Ok(()) } else { Err(problems) }
@@ -122,9 +147,10 @@ impl TryInto<pywr_core::virtual_storage::VirtualStorageReset> for VirtualStorage
                 day: annual.day,
                 month: annual.month,
             },
-            VirtualStorageReset::Monthly { months } => {
+            VirtualStorageReset::Monthly { months, initial_months } => {
                 pywr_core::virtual_storage::VirtualStorageReset::NumberOfMonths {
                     months: months.get().into(),
+                    initial_months: initial_months.unwrap_or_default().into(),
                 }
             }
             VirtualStorageReset::Seasonal(seasonal) => pywr_core::virtual_storage::VirtualStorageReset::DayOfYear {
@@ -139,7 +165,11 @@ impl TryInto<pywr_core::virtual_storage::VirtualStorageReset> for VirtualStorage
 
 /// The length of the rolling window.
 ///
-/// This can be specified in either days or time-steps.
+/// This can be specified in either days or time-steps. Volume used in a time-step is recovered
+/// once it leaves the window. The volume missing at the start, or after a reset, is taken to have
+/// been used evenly in the earlier time-steps that are still in the window, so with a window of
+/// `n` time-steps it is recovered over the `n - 1` time-steps after the first. With a window of one
+/// time-step it is recovered at once.
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll, Display, EnumDiscriminants)]
 #[serde(tag = "type", deny_unknown_fields)]
 #[strum_discriminants(derive(Display, IntoStaticStr, EnumString, EnumIter))]
@@ -261,10 +291,15 @@ impl From<VirtualStorageCostAggregation> for pywr_core::node::CostAggFunc {
 /// By default, the storage is never reset. The choices in [`VirtualStorageReset`] are:
 /// - `Never`: The storage is never reset.
 /// - `Annual`: The storage is reset annually on a specific day and month.
-/// - `Monthly`: The storage is reset every N months.
-/// - `Seasonal`: The storage is reset seasonally between a start and end date.
+/// - `Monthly`: The storage is reset every N months. The first reset can be brought forward with
+///   `initial_months`.
+/// - `Seasonal`: The storage is reset at the start date and applies until the end date, which is the
+///   first day outside the season.
 ///
-/// If the `reset` field is specified, the `reset_volume` field determines the volume to reset to.
+/// If the `reset` field is specified, the `reset_volume` field determines the volume that each
+/// reset sets. The first time-step starts from the volume in the `initial_volume` field, unless a
+/// reset falls on it: an `Annual` or `Seasonal` reset on the first time-step's date, or a `Monthly`
+/// reset whose `initial_months` equals `months`.
 /// The choices in [`VirtualStorageResetVolume`] are:
 /// - `Initial`: The storage is reset to the initial volume specified in the `initial_volume` field.
 ///   This is the default if `reset_volume` is not specified.
@@ -592,12 +627,18 @@ impl TryFromV1<VirtualStorageNodeV1> for VirtualStorageNode {
     ) -> Result<Self, Self::Error> {
         let meta: NodeMeta = try_convert_node_meta(v1.meta)?;
 
+        let initial_volume = try_convert_initial_storage(
+            &meta.name,
+            "initial_volume",
+            v1.initial_volume,
+            v1.initial_volume_pc,
+            v1.max_volume.as_ref(),
+            conversion_data,
+        )?;
+
         let cost = try_convert_node_attr(&meta.name, "cost", v1.cost, parent_node, conversion_data)?;
         let max_volume = try_convert_node_attr(&meta.name, "max_volume", v1.max_volume, parent_node, conversion_data)?;
         let min_volume = try_convert_node_attr(&meta.name, "min_volume", v1.min_volume, parent_node, conversion_data)?;
-
-        let initial_volume =
-            try_convert_initial_storage(&meta.name, "initial_volume", v1.initial_volume, v1.initial_volume_pc)?;
 
         let nodes = v1.nodes.into_iter().map(|v| v.into()).collect();
 
@@ -630,12 +671,18 @@ impl TryFromV1<AnnualVirtualStorageNodeV1> for VirtualStorageNode {
     ) -> Result<Self, Self::Error> {
         let meta: NodeMeta = try_convert_node_meta(v1.meta)?;
 
+        let initial_volume = try_convert_initial_storage(
+            &meta.name,
+            "initial_volume",
+            v1.initial_volume,
+            v1.initial_volume_pc,
+            v1.max_volume.as_ref(),
+            conversion_data,
+        )?;
+
         let cost = try_convert_node_attr(&meta.name, "cost", v1.cost, parent_node, conversion_data)?;
         let max_volume = try_convert_node_attr(&meta.name, "max_volume", v1.max_volume, parent_node, conversion_data)?;
         let min_volume = try_convert_node_attr(&meta.name, "min_volume", v1.min_volume, parent_node, conversion_data)?;
-
-        let initial_volume =
-            try_convert_initial_storage(&meta.name, "initial_volume", v1.initial_volume, v1.initial_volume_pc)?;
 
         let nodes = v1.nodes.into_iter().map(|n| n.into()).collect();
 
@@ -677,12 +724,18 @@ impl TryFromV1<MonthlyVirtualStorageNodeV1> for VirtualStorageNode {
     ) -> Result<Self, Self::Error> {
         let meta: NodeMeta = try_convert_node_meta(v1.meta)?;
 
+        let initial_volume = try_convert_initial_storage(
+            &meta.name,
+            "initial_volume",
+            v1.initial_volume,
+            v1.initial_volume_pc,
+            v1.max_volume.as_ref(),
+            conversion_data,
+        )?;
+
         let cost = try_convert_node_attr(&meta.name, "cost", v1.cost, parent_node, conversion_data)?;
         let max_volume = try_convert_node_attr(&meta.name, "max_volume", v1.max_volume, parent_node, conversion_data)?;
         let min_volume = try_convert_node_attr(&meta.name, "min_volume", v1.min_volume, parent_node, conversion_data)?;
-
-        let initial_volume =
-            try_convert_initial_storage(&meta.name, "initial_volume", v1.initial_volume, v1.initial_volume_pc)?;
 
         let nodes = v1.nodes.into_iter().map(|n| n.into()).collect();
 
@@ -702,6 +755,22 @@ impl TryFromV1<MonthlyVirtualStorageNodeV1> for VirtualStorageNode {
             }));
         };
 
+        let initial_months = match v1.initial_months {
+            0 => None,
+            // v1 resets in the first time-step if they are equal
+            n if n <= v1.months => Some(n),
+            // v1 never resets
+            _ => {
+                return Err(Box::new(ComponentConversionError::Node {
+                    name: meta.name,
+                    attr: "initial_months".to_string(),
+                    error: ConversionError::UnsupportedFeature {
+                        feature: "An `initial_months` greater than `months` is not supported".to_string(),
+                    },
+                }));
+            }
+        };
+
         let n = Self {
             meta,
             parameters: None,
@@ -713,7 +782,7 @@ impl TryFromV1<MonthlyVirtualStorageNodeV1> for VirtualStorageNode {
             // pywr v1 ignores virtual storage costs, so leave them off to keep its behaviour.
             cost_aggregation: None,
             initial_volume,
-            reset: Some(VirtualStorageReset::Monthly { months }),
+            reset: Some(VirtualStorageReset::Monthly { months, initial_months }),
             reset_volume,
             window: None,
         };
@@ -731,12 +800,23 @@ impl TryFromV1<RollingVirtualStorageNodeV1> for VirtualStorageNode {
     ) -> Result<Self, Self::Error> {
         let meta: NodeMeta = try_convert_node_meta(v1.meta)?;
 
+        // Unlike the other virtual storage nodes, v1 starts this one empty if neither is given.
+        let v1_initial_volume = match (v1.initial_volume, v1.initial_volume_pc) {
+            (None, None) => Some(0.0),
+            (volume, _) => volume,
+        };
+        let initial_volume = try_convert_initial_storage(
+            &meta.name,
+            "initial_volume",
+            v1_initial_volume,
+            v1.initial_volume_pc,
+            v1.max_volume.as_ref(),
+            conversion_data,
+        )?;
+
         let cost = try_convert_node_attr(&meta.name, "cost", v1.cost, parent_node, conversion_data)?;
         let max_volume = try_convert_node_attr(&meta.name, "max_volume", v1.max_volume, parent_node, conversion_data)?;
         let min_volume = try_convert_node_attr(&meta.name, "min_volume", v1.min_volume, parent_node, conversion_data)?;
-
-        let initial_volume =
-            try_convert_initial_storage(&meta.name, "initial_volume", v1.initial_volume, v1.initial_volume_pc)?;
 
         let window = if let Some(days) = v1.days {
             if let Some(days) = NonZeroUsize::new(days as usize) {
@@ -803,12 +883,18 @@ impl TryFromV1<SeasonalVirtualStorageNodeV1> for VirtualStorageNode {
     ) -> Result<Self, Self::Error> {
         let meta: NodeMeta = try_convert_node_meta(v1.meta)?;
 
+        let initial_volume = try_convert_initial_storage(
+            &meta.name,
+            "initial_volume",
+            v1.initial_volume,
+            v1.initial_volume_pc,
+            v1.max_volume.as_ref(),
+            conversion_data,
+        )?;
+
         let cost = try_convert_node_attr(&meta.name, "cost", v1.cost, parent_node, conversion_data)?;
         let max_volume = try_convert_node_attr(&meta.name, "max_volume", v1.max_volume, parent_node, conversion_data)?;
         let min_volume = try_convert_node_attr(&meta.name, "min_volume", v1.min_volume, parent_node, conversion_data)?;
-
-        let initial_volume =
-            try_convert_initial_storage(&meta.name, "initial_volume", v1.initial_volume, v1.initial_volume_pc)?;
 
         let nodes = v1.nodes.into_iter().map(|n| n.into()).collect();
 

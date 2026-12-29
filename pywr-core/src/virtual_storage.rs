@@ -313,11 +313,27 @@ impl VirtualStorageNodeBuilder {
 #[derive(Debug, Clone)]
 pub enum VirtualStorageReset {
     Never,
-    DayOfYear { day: i8, month: i8 },
-    NumberOfMonths { months: i32 },
+    /// Reset each year in the first time-step on or after this date.
+    ///
+    /// A date that doesn't exist in a year, such as 29 February, is taken as the first day after it.
+    DayOfYear {
+        day: i8,
+        month: i8,
+    },
+    /// Reset every `months` months, in the first time-step of a month.
+    ///
+    /// `initial_months` is the number of months of the first period that passed before the first
+    /// time-step. It brings the first reset forward. If it equals `months`, the first reset is in
+    /// the first time-step.
+    NumberOfMonths {
+        months: i32,
+        initial_months: i32,
+    },
 }
 
 /// When resetting the virtual storage volume, this enum defines how much volume to set.
+///
+/// The first time-step starts from the initial volume, unless a reset falls on it.
 #[derive(Debug, Clone)]
 pub enum VirtualStorageResetVolume {
     Initial,
@@ -328,6 +344,10 @@ pub enum VirtualStorageResetVolume {
 #[derive(Debug, Clone)]
 pub enum VirtualStorageActivePeriod {
     Always,
+    /// Active from the start date up to, but not including, the end date in each year.
+    ///
+    /// The period wraps around the year end if the end date is earlier in the year than the start
+    /// date. It is the whole year if the two dates are the same.
     Period {
         start_day: i8,
         start_month: i8,
@@ -346,17 +366,16 @@ impl VirtualStorageActivePeriod {
                 end_day,
                 end_month,
             } => {
-                let current_month = timestep.month();
-                let current_day = timestep.day();
+                let current = (timestep.month(), timestep.day());
+                let start = (*start_month, *start_day);
+                let end = (*end_month, *end_day);
 
-                if start_month < end_month || (start_month == end_month && start_day <= end_day) {
+                if start < end {
                     // Period does not wrap around the year end
-                    (current_month > *start_month || (current_month == *start_month && current_day >= *start_day))
-                        && (current_month < *end_month || (current_month == *end_month && current_day <= *end_day))
+                    start <= current && current < end
                 } else {
                     // Period wraps around the year end
-                    (current_month > *start_month || (current_month == *start_month && current_day >= *start_day))
-                        || (current_month < *end_month || (current_month == *end_month && current_day <= *end_day))
+                    start <= current || current < end
                 }
             }
         }
@@ -383,7 +402,10 @@ pub enum VirtualStorageError {
 /// Virtual storage volume can be reset at different frequencies. See [`VirtualStorageReset`]
 /// for the choices. In addition, a rolling window can be provided as a number of time-steps.
 /// Volume is recovered into the virtual storage after this number of time-steps once per time-step
-/// with the oldest value added back to the volume.
+/// with the oldest value added back to the volume. The volume missing at the start, or after a
+/// reset, is taken to have been used evenly in the earlier time-steps that are still in the window.
+/// With a window of `n` time-steps it is recovered over the next `n - 1` time-steps; with a window
+/// of one time-step it is recovered at once.
 #[derive(Debug)]
 pub struct VirtualStorageNode {
     meta: NodeMeta<VirtualStorageIndex>,
@@ -437,22 +459,29 @@ impl VirtualStorageNode {
             // Make sure volume is reset outside the active period
             true
         } else {
-            // Otherwise we check the reset condition
-            match self.reset {
-                VirtualStorageReset::Never => false,
-                VirtualStorageReset::DayOfYear { day, month } => {
-                    (timestep.date.day() == day) && (timestep.date.month() == month)
+            // Otherwise we check the reset condition against the last reset. The first time-step
+            // counts as a reset.
+            let last_reset = state
+                .get_network_state()
+                .get_virtual_storage_last_reset(&self.index())?;
+
+            match (&self.reset, last_reset) {
+                (VirtualStorageReset::Never, _) => false,
+                (_, None) => true,
+                (VirtualStorageReset::DayOfYear { day, month }, Some(last_reset)) => {
+                    // Reset if the date has been reached since the last reset. The date itself
+                    // might not have a time-step.
+                    reset_year(&timestep.date, *day, *month) > reset_year(&last_reset.date, *day, *month)
                 }
-                VirtualStorageReset::NumberOfMonths { months } => {
-                    // Get the date when the virtual storage was last reset
-                    match state
-                        .get_network_state()
-                        .get_virtual_storage_last_reset(&self.index())?
-                    {
-                        // Reset if last reset is more than `months` ago.
-                        Some(last_reset) => months_since_last_reset(&timestep.date, &last_reset.date) >= months,
-                        None => true,
-                    }
+                (VirtualStorageReset::NumberOfMonths { months, initial_months }, Some(last_reset)) => {
+                    // The first period could have started before the first time-step, unless the
+                    // first time-step started a new period.
+                    let prior_months = if last_reset.is_first() && initial_months < months {
+                        *initial_months
+                    } else {
+                        0
+                    };
+                    months_since_last_reset(&timestep.date, &last_reset.date) + prior_months >= *months
                 }
             }
         };
@@ -461,26 +490,40 @@ impl VirtualStorageNode {
             let max_volume = self.get_max_volume(state)?;
             let initial_volume = self.initial_volume.get_absolute_initial_volume(max_volume, state)?;
 
+            // The first time-step starts from the initial volume, unless a reset falls on it
             let reset_volume = match &self.reset_volume {
-                VirtualStorageResetVolume::Max => max_volume,
-                VirtualStorageResetVolume::Initial => initial_volume,
+                VirtualStorageResetVolume::Max if !timestep.is_first() || self.resets_on_first(timestep) => max_volume,
+                VirtualStorageResetVolume::Max | VirtualStorageResetVolume::Initial => initial_volume,
             };
 
             state.reset_virtual_storage_node_volume(self.meta.index(), reset_volume, timestep, max_volume)?;
 
-            // Reset the rolling history if defined
-            if let Some(window) = self.rolling_window {
-                // Initially the missing volume is distributed evenly across the window
-                let initial_flow = (max_volume - initial_volume) / window.get() as f64;
-                state.reset_virtual_storage_history(self.meta.index(), initial_flow)?;
+            // Reset the rolling history if defined. The volume missing after the reset is taken
+            // to have been used in the earlier time-steps that are still in the window.
+            if self.rolling_window.is_some() {
+                state.reset_virtual_storage_history(self.meta.index(), max_volume - reset_volume)?;
             }
         }
-        // Recover any historical flows from a rolling window
+        // Recover the oldest volume from a rolling window
         if self.rolling_window.is_some() {
-            state.recover_virtual_storage_last_historical_flow(self.meta.index(), timestep)?;
+            state.recover_virtual_storage_last_historical_volume(self.meta.index(), timestep)?;
         }
 
         Ok(())
+    }
+
+    /// Whether a reset falls on the first time-step, as opposed to before the model starts.
+    ///
+    /// An annual reset falls on it if it starts on the reset date. A monthly reset falls on it if
+    /// all of the first period passed before the model starts.
+    fn resets_on_first(&self, timestep: &Timestep) -> bool {
+        match &self.reset {
+            VirtualStorageReset::Never => false,
+            VirtualStorageReset::DayOfYear { day, month } => {
+                (timestep.date.month(), timestep.date.day()) == (*month, *day)
+            }
+            VirtualStorageReset::NumberOfMonths { months, initial_months } => initial_months >= months,
+        }
     }
 
     pub fn nodes(&self) -> &[NodeIndex] {
@@ -519,6 +562,15 @@ impl VirtualStorageNode {
     }
 }
 
+/// The year in which the most recent annual reset date, on or before `current`, fell.
+fn reset_year(current: &DateTime, day: i8, month: i8) -> i16 {
+    if (current.month(), current.day()) >= (month, day) {
+        current.year()
+    } else {
+        current.year() - 1
+    }
+}
+
 /// Calculate the number of months between `current` [Timestep] and the `last_reset` [Timestep].
 fn months_since_last_reset(current: &DateTime, last_reset: &DateTime) -> i32 {
     (current.year() - last_reset.year()) as i32 * 12 + current.month() as i32 - last_reset.month() as i32
@@ -527,7 +579,7 @@ fn months_since_last_reset(current: &DateTime, last_reset: &DateTime) -> i32 {
 #[cfg(test)]
 mod tests {
     use crate::metric::UnresolvedMetricF64;
-    use crate::models::ModelBuilder;
+    use crate::models::{ModelBuilder, ModelDomainBuilder};
     use crate::network::{NetworkBuildError, NetworkBuilder};
     use crate::node::{
         CostAggFunc, NodeBuilder, NodeBuilderError, NodeType, UnresolvedNode, UnresolvedStorageInitialVolume,
@@ -541,7 +593,7 @@ mod tests {
         VirtualStorageActivePeriod, VirtualStorageNodeBuilder, VirtualStorageNodeBuilderError, VirtualStorageReset,
         VirtualStorageResetVolume, months_since_last_reset,
     };
-    use jiff::civil::date;
+    use jiff::civil::{Date, date};
     use ndarray::Array;
     use std::collections::HashMap;
     use std::num::{NonZeroU64, NonZeroUsize};
@@ -833,7 +885,10 @@ mod tests {
             &[("input", "input").into()],
             &[1.0],
             UnresolvedStorageInitialVolume::Proportional(1.0),
-            VirtualStorageReset::NumberOfMonths { months: 1 },
+            VirtualStorageReset::NumberOfMonths {
+                months: 1,
+                initial_months: 0,
+            },
             VirtualStorageResetVolume::Initial,
             VirtualStorageActivePeriod::Always,
         );
@@ -1111,6 +1166,256 @@ mod tests {
         run_all_solvers(&model, &["ipm-ocl-f64", "ipm-simd"], &[], &[]);
     }
 
+    /// [`assert_volume`] with a rolling window of 5 time-steps.
+    ///
+    /// The 20 units missing at the start are recovered in shares of 5 over the second to fifth
+    /// time-steps.
+    fn assert_rolling_volume(
+        time: TimeDomainBuilder,
+        reset: VirtualStorageReset,
+        reset_volume: VirtualStorageResetVolume,
+        max_flow: f64,
+        expected: fn(&Timestep, &ScenarioIndex) -> f64,
+    ) {
+        assert_volume(time, NonZeroUsize::new(5), reset, reset_volume, max_flow, expected);
+    }
+
+    /// Run a model with a virtual storage that has a maximum volume of 100 and an initial volume of
+    /// 80, and check its volume at the end of each time-step.
+    ///
+    /// The input can supply `max_flow`, all of which is demanded.
+    fn assert_volume(
+        time: TimeDomainBuilder,
+        window: Option<NonZeroUsize>,
+        reset: VirtualStorageReset,
+        reset_volume: VirtualStorageResetVolume,
+        max_flow: f64,
+        expected: fn(&Timestep, &ScenarioIndex) -> f64,
+    ) {
+        let mut network_builder = NetworkBuilder::default();
+
+        let mut input = NodeBuilder::input(("input", "input"));
+        input.max_flow(max_flow.into());
+        network_builder.node(input);
+        let mut output = NodeBuilder::output(("output", "output"));
+        output.cost((-10.0).into());
+        network_builder.node(output);
+        network_builder.connect(("input", "input"), ("output", "output"));
+
+        let mut vs_builder = VirtualStorageNodeBuilder::new(
+            ("vs", "virtual_storage"),
+            &[("input", "input").into()],
+            &[1.0],
+            UnresolvedStorageInitialVolume::Absolute(80.0),
+            reset,
+            reset_volume,
+            VirtualStorageActivePeriod::Always,
+        );
+        vs_builder.max_volume(100.0.into());
+        if let Some(window) = window {
+            vs_builder.rolling_window(window);
+        }
+        network_builder.virtual_storage_node(vs_builder);
+
+        network_builder.recorder(Box::new(AssertionFnRecorderBuilder::new(
+            "vs-volume",
+            UnresolvedMetricF64::VirtualStorageVolume(("vs", "virtual_storage").into()),
+            expected,
+        )));
+
+        let domain = ModelDomainBuilder::new(time).build().unwrap();
+        let model = ModelBuilder::new(domain, network_builder).build().unwrap();
+        run_all_solvers(&model, &["ipm-ocl-f64", "ipm-simd"], &[], &[]);
+    }
+
+    fn time_domain(end: Date, duration: TimestepDuration) -> TimeDomainBuilder {
+        TimeDomainBuilder::new(date(2021, 1, 1).at(0, 0, 0, 0), end.at(0, 0, 0, 0), duration)
+    }
+
+    /// An annual reset happens in the first time-step after its date if none falls on it.
+    #[test]
+    fn test_annual_reset_between_timesteps() {
+        assert_volume(
+            // Time-steps start on 1, 8, 15 and 22 January
+            time_domain(date(2021, 1, 22), TimestepDuration::Days(NonZeroU64::new(7).unwrap())),
+            None,
+            VirtualStorageReset::DayOfYear { day: 10, month: 1 },
+            VirtualStorageResetVolume::Max,
+            1.0,
+            |ts, _| [73.0, 66.0, 93.0, 86.0][ts.index],
+        );
+    }
+
+    /// An annual reset happens once, not in every time-step of its date.
+    #[test]
+    fn test_annual_reset_once_with_hourly_timesteps() {
+        assert_volume(
+            time_domain(date(2021, 1, 3), TimestepDuration::Hours(NonZeroU64::new(1).unwrap())),
+            None,
+            VirtualStorageReset::DayOfYear { day: 2, month: 1 },
+            VirtualStorageResetVolume::Max,
+            // One unit per hour
+            24.0,
+            |ts, _| match ts.index {
+                i @ 0..24 => 79.0 - i as f64,
+                i => 99.0 - (i - 24) as f64,
+            },
+        );
+    }
+
+    /// An annual reset on 29 February happens on 1 March in other years.
+    #[test]
+    fn test_annual_reset_on_leap_day() {
+        for year in [2021, 2024] {
+            assert_volume(
+                // The third day is 1 March in 2021 and 29 February in 2024
+                TimeDomainBuilder::new(
+                    date(year, 2, 27).at(0, 0, 0, 0),
+                    date(year, 3, 2).at(0, 0, 0, 0),
+                    TimestepDuration::Days(NonZeroU64::new(1).unwrap()),
+                ),
+                None,
+                VirtualStorageReset::DayOfYear { day: 29, month: 2 },
+                VirtualStorageResetVolume::Max,
+                1.0,
+                |ts, _| [79.0, 78.0, 99.0, 98.0, 97.0][ts.index],
+            );
+        }
+    }
+
+    /// The initial months bring only the first reset forward.
+    #[test]
+    fn test_monthly_reset_with_initial_months() {
+        assert_volume(
+            time_domain(date(2021, 5, 3), TimestepDuration::Days(NonZeroU64::new(1).unwrap())),
+            None,
+            VirtualStorageReset::NumberOfMonths {
+                months: 3,
+                initial_months: 2,
+            },
+            VirtualStorageResetVolume::Max,
+            // Exact in binary, so the volumes are too
+            0.125,
+            |ts, _| {
+                // Resets on 1 February and 1 May
+                let (start, volume) = match ts.index {
+                    0..31 => (0, 80.0),
+                    31..120 => (31, 100.0),
+                    _ => (120, 100.0),
+                };
+                volume - 0.125 * (ts.index - start + 1) as f64
+            },
+        );
+    }
+
+    /// A reset on the first time-step's date resets the volume, as in v1.
+    #[test]
+    fn test_annual_reset_on_first_timestep() {
+        assert_volume(
+            time_domain(date(2021, 1, 5), TimestepDuration::Days(NonZeroU64::new(1).unwrap())),
+            None,
+            VirtualStorageReset::DayOfYear { day: 1, month: 1 },
+            VirtualStorageResetVolume::Max,
+            1.0,
+            |ts, _| 99.0 - ts.index as f64,
+        );
+    }
+
+    /// Initial months equal to the months reset the volume in the first time-step, as in v1. The
+    /// next reset is a whole period later.
+    #[test]
+    fn test_monthly_reset_on_first_timestep() {
+        assert_volume(
+            time_domain(date(2021, 3, 3), TimestepDuration::Days(NonZeroU64::new(1).unwrap())),
+            None,
+            VirtualStorageReset::NumberOfMonths {
+                months: 2,
+                initial_months: 2,
+            },
+            VirtualStorageResetVolume::Max,
+            0.125,
+            |ts, _| {
+                // Resets on 1 January and 1 March
+                let start = if ts.index < 59 { 0 } else { 59 };
+                100.0 - 0.125 * (ts.index - start + 1) as f64
+            },
+        );
+    }
+
+    /// A rolling window of one time-step holds no earlier time-steps, so the volume missing at the
+    /// start is recovered at once.
+    #[test]
+    fn test_rolling_window_of_one_timestep() {
+        assert_volume(
+            time_domain(date(2021, 1, 5), TimestepDuration::Days(NonZeroU64::new(1).unwrap())),
+            NonZeroUsize::new(1),
+            VirtualStorageReset::Never,
+            VirtualStorageResetVolume::Initial,
+            1.0,
+            |_, _| 99.0,
+        );
+    }
+
+    /// The volume missing at the start is recovered evenly over the rest of the window, whatever the
+    /// length of the time-steps. The first time-step starts from the initial volume, as in v1.
+    #[test]
+    fn test_rolling_window_recovers_initial_missing_volume() {
+        for (end, duration) in [
+            (date(2021, 1, 2), TimestepDuration::Hours(NonZeroU64::new(1).unwrap())),
+            (date(2021, 1, 10), TimestepDuration::Days(NonZeroU64::new(1).unwrap())),
+            (date(2021, 3, 1), TimestepDuration::Days(NonZeroU64::new(7).unwrap())),
+            // Time-steps with different lengths
+            (date(2021, 12, 1), TimestepDuration::Frequency("1mo".to_string())),
+        ] {
+            assert_rolling_volume(
+                time_domain(end, duration),
+                VirtualStorageReset::Never,
+                VirtualStorageResetVolume::Initial,
+                0.0,
+                |ts, _| (80.0 + 5.0 * ts.index as f64).min(100.0),
+            );
+        }
+    }
+
+    /// The first time-step starts from the initial volume when it isn't on a reset date, even when
+    /// resets are to the maximum volume. No volume is missing after such a reset, so there is none
+    /// to recover.
+    #[test]
+    fn test_rolling_window_reset_to_max_volume() {
+        assert_rolling_volume(
+            time_domain(date(2021, 2, 10), TimestepDuration::Days(NonZeroU64::new(1).unwrap())),
+            // Reset while some of the initial missing volume is still to be recovered
+            VirtualStorageReset::DayOfYear { day: 3, month: 1 },
+            VirtualStorageResetVolume::Max,
+            0.0,
+            |ts, _| match ts.index {
+                0 => 80.0,
+                1 => 85.0,
+                _ => 100.0,
+            },
+        );
+    }
+
+    /// Used volume is recovered in full, and no more, when time-steps have different lengths.
+    #[test]
+    fn test_rolling_window_recovers_used_volume_with_uneven_timesteps() {
+        assert_rolling_volume(
+            time_domain(date(2021, 12, 1), TimestepDuration::Frequency("1mo".to_string())),
+            VirtualStorageReset::Never,
+            VirtualStorageResetVolume::Initial,
+            0.5,
+            |ts, _| {
+                // Half a unit per day over the last five months, including this one.
+                const DAYS: [f64; 12] = [31.0, 28.0, 31.0, 30.0, 31.0, 30.0, 31.0, 31.0, 30.0, 31.0, 30.0, 31.0];
+                let first = (ts.index + 1).saturating_sub(5);
+                let used = 0.5 * DAYS[first..=ts.index].iter().sum::<f64>();
+                // The part of the initial missing volume that is still to be recovered
+                let missing = (20.0 - 5.0 * ts.index as f64).max(0.0);
+                100.0 - used - missing
+            },
+        );
+    }
+
     #[test]
     /// Test virtual storage active period
     fn test_virtual_storage_node_active_period() {
@@ -1124,10 +1429,11 @@ mod tests {
         // Dates inside the period
         assert!(period.is_active(&date(2016, 3, 15)));
         assert!(period.is_active(&date(2016, 7, 8)));
-        assert!(period.is_active(&date(2016, 9, 15)));
+        assert!(period.is_active(&date(2016, 9, 14)));
 
         // Dates outside the period
         assert!(!period.is_active(&date(2016, 3, 14)));
+        assert!(!period.is_active(&date(2016, 9, 15)));
         assert!(!period.is_active(&date(2016, 9, 16)));
         assert!(!period.is_active(&date(2016, 12, 31)));
     }
@@ -1145,9 +1451,10 @@ mod tests {
         assert!(period.is_active(&date(2016, 9, 15)));
         assert!(period.is_active(&date(2016, 12, 31)));
         assert!(period.is_active(&date(2017, 1, 1)));
-        assert!(period.is_active(&date(2017, 3, 15)));
+        assert!(period.is_active(&date(2017, 3, 14)));
 
         // Dates outside the period
+        assert!(!period.is_active(&date(2017, 3, 15)));
         assert!(!period.is_active(&date(2016, 9, 14)));
         assert!(!period.is_active(&date(2016, 3, 16)));
         assert!(!period.is_active(&date(2016, 6, 1)));
@@ -1165,9 +1472,10 @@ mod tests {
         // Dates inside the period
         assert!(period.is_active(&date(2016, 6, 10)));
         assert!(period.is_active(&date(2016, 6, 15)));
-        assert!(period.is_active(&date(2016, 6, 20)));
+        assert!(period.is_active(&date(2016, 6, 19)));
 
         // Dates outside the period
+        assert!(!period.is_active(&date(2016, 6, 20)));
         assert!(!period.is_active(&date(2016, 6, 9)));
         assert!(!period.is_active(&date(2016, 6, 21)));
         assert!(!period.is_active(&date(2016, 5, 31)));
@@ -1189,12 +1497,28 @@ mod tests {
         assert!(period.is_active(&date(2016, 6, 30)));
         assert!(period.is_active(&date(2016, 6, 1)));
         assert!(period.is_active(&date(2016, 6, 5)));
-        assert!(period.is_active(&date(2016, 6, 10)));
+        assert!(period.is_active(&date(2016, 6, 9)));
         assert!(period.is_active(&date(2016, 5, 31)));
         assert!(period.is_active(&date(2016, 7, 1)));
 
         // Dates outside the period
+        assert!(!period.is_active(&date(2016, 6, 10)));
         assert!(!period.is_active(&date(2016, 6, 19)));
         assert!(!period.is_active(&date(2016, 6, 11)));
+    }
+
+    /// A period that starts and ends on the same date is the whole year.
+    #[test]
+    fn test_virtual_storage_node_active_period_same_date() {
+        let period = VirtualStorageActivePeriod::Period {
+            start_day: 1,
+            start_month: 4,
+            end_day: 1,
+            end_month: 4,
+        };
+
+        assert!(period.is_active(&date(2016, 3, 31)));
+        assert!(period.is_active(&date(2016, 4, 1)));
+        assert!(period.is_active(&date(2016, 4, 2)));
     }
 }

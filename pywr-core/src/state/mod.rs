@@ -83,38 +83,52 @@ impl NodeState {
     }
 }
 
-/// Stores the history of virtual storage flows.
+/// Stores the history of the volume used from a virtual storage in each time-step.
+///
+/// Volumes are stored, rather than flows, because the time-step in which a volume is recovered can
+/// have a different length from the one in which it was used.
 #[derive(Clone, Debug)]
 struct VirtualStorageHistory {
-    /// The flows are stored in a queue. The oldest flow is popped from the front of the queue
-    flows: VecDeque<f64>,
+    /// The volumes are stored in a queue. The oldest volume is popped from the front of the queue
+    volumes: VecDeque<f64>,
     /// The maximum size of the history.
     size: NonZeroUsize,
 }
 
 impl VirtualStorageHistory {
-    fn new(size: NonZeroUsize, initial_flow: f64) -> Self {
+    fn new(size: NonZeroUsize, volume_per_timestep: f64) -> Self {
         Self {
-            flows: vec![initial_flow; size.get()].into(),
+            volumes: vec![volume_per_timestep; size.get()].into(),
             size,
         }
     }
 
-    /// Reset the history to the initial flow.
-    fn reset(&mut self, initial_flow: f64) {
-        self.flows = vec![initial_flow; self.size.get()].into();
+    /// Reset the history so that `missing_volume` was used evenly over the earlier time-steps that
+    /// are still in the window.
+    ///
+    /// With a window of `n` time-steps, the window of the current time-step also holds the `n - 1`
+    /// time-steps before it, so the missing volume is recovered over the next `n - 1` time-steps,
+    /// starting with the next one. A window of one time-step holds no earlier time-steps, so the
+    /// missing volume is recovered at once in the current time-step.
+    fn reset(&mut self, missing_volume: f64) {
+        let size = self.size.get();
+        if size == 1 {
+            self.volumes = vec![missing_volume].into();
+        } else {
+            self.volumes = vec![missing_volume / (size - 1) as f64; size - 1].into();
+        }
     }
 
-    /// Add new flow to the history.
-    fn add_flow(&mut self, flow: f64) {
-        self.flows.push_back(flow);
+    /// Add a newly used volume to the history.
+    fn add_volume(&mut self, volume: f64) {
+        self.volumes.push_back(volume);
     }
 
-    /// Pop the oldest flow from the history as long as the history is at least as long as the
+    /// Pop the oldest volume from the history as long as the history is at least as long as the
     /// maximum size. If the history is shorter than the maximum size then return zero.
-    fn pop_flow(&mut self) -> f64 {
-        if self.flows.len() >= self.size.get() {
-            self.flows
+    fn pop_volume(&mut self) -> f64 {
+        if self.volumes.len() >= self.size.get() {
+            self.volumes
                 .pop_front()
                 .expect("Size is non-zero therefore pop_front should succeed.")
         } else {
@@ -150,22 +164,24 @@ impl VirtualStorageState {
         self.last_reset = Some(*timestep);
     }
 
-    fn reset_history(&mut self, initial_flow: f64) {
+    fn reset_history(&mut self, missing_volume: f64) {
         if let Some(history) = self.history.as_mut() {
-            history.reset(initial_flow);
+            history.reset(missing_volume);
         }
     }
 
-    fn recover_last_historical_flow(&mut self, timestep: &Timestep) {
+    fn recover_last_historical_volume(&mut self, timestep: &Timestep) {
         if let Some(history) = self.history.as_mut() {
-            self.storage.add_in_flow(history.pop_flow(), timestep);
+            // The storage takes a daily rate
+            self.storage
+                .add_in_flow(history.pop_volume() / timestep.days(), timestep);
         }
     }
 
     fn add_out_flow(&mut self, flow: f64, timestep: &Timestep) {
         self.storage.add_out_flow(flow, timestep);
         if let Some(history) = self.history.as_mut() {
-            history.add_flow(flow);
+            history.add_volume(flow * timestep.days());
         }
     }
 
@@ -691,25 +707,25 @@ impl NetworkState {
     pub fn reset_virtual_storage_history(
         &mut self,
         idx: &VirtualStorageIndex,
-        initial_volume: f64,
+        missing_volume: f64,
     ) -> Result<(), NetworkStateError> {
         match self.virtual_storage_states.get_mut(*idx.deref()) {
             Some(s) => {
-                s.reset_history(initial_volume);
+                s.reset_history(missing_volume);
                 Ok(())
             }
             None => Err(NetworkStateError::VirtualStorageIndexNotFound(*idx)),
         }
     }
 
-    pub fn recover_virtual_storage_last_historical_flow(
+    pub fn recover_virtual_storage_last_historical_volume(
         &mut self,
         idx: &VirtualStorageIndex,
         timestep: &Timestep,
     ) -> Result<(), NetworkStateError> {
         match self.virtual_storage_states.get_mut(*idx.deref()) {
             Some(s) => {
-                s.recover_last_historical_flow(timestep);
+                s.recover_last_historical_volume(timestep);
                 Ok(())
             }
             None => Err(NetworkStateError::VirtualStorageIndexNotFound(*idx)),
@@ -1129,19 +1145,19 @@ impl State {
     pub fn reset_virtual_storage_history(
         &mut self,
         idx: &VirtualStorageIndex,
-        initial_volume: f64,
+        missing_volume: f64,
     ) -> Result<(), StateError> {
-        Ok(self.network.reset_virtual_storage_history(idx, initial_volume)?)
+        Ok(self.network.reset_virtual_storage_history(idx, missing_volume)?)
     }
 
-    pub fn recover_virtual_storage_last_historical_flow(
+    pub fn recover_virtual_storage_last_historical_volume(
         &mut self,
         idx: &VirtualStorageIndex,
         timestep: &Timestep,
     ) -> Result<(), StateError> {
         Ok(self
             .network
-            .recover_virtual_storage_last_historical_flow(idx, timestep)?)
+            .recover_virtual_storage_last_historical_volume(idx, timestep)?)
     }
 
     pub fn get_inter_network_transfer_value(&self, idx: MultiNetworkTransferIndex) -> Result<f64, StateError> {

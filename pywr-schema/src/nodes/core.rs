@@ -1155,12 +1155,18 @@ impl TryFromV1<StorageNodeV1> for StorageNode {
     ) -> Result<Self, Self::Error> {
         let meta: NodeMeta = try_convert_node_meta(v1.meta)?;
 
+        let initial_volume = try_convert_initial_storage(
+            &meta.name,
+            "initial_volume",
+            v1.initial_volume,
+            v1.initial_volume_pc,
+            v1.max_volume.as_ref(),
+            conversion_data,
+        )?;
+
         let cost = try_convert_node_attr(&meta.name, "cost", v1.cost, parent_node, conversion_data)?;
         let max_volume = try_convert_node_attr(&meta.name, "max_volume", v1.max_volume, parent_node, conversion_data)?;
         let min_volume = try_convert_node_attr(&meta.name, "min_volume", v1.min_volume, parent_node, conversion_data)?;
-
-        let initial_volume =
-            try_convert_initial_storage(&meta.name, "initial_volume", v1.initial_volume, v1.initial_volume_pc)?;
 
         let n = Self {
             meta,
@@ -1184,12 +1190,18 @@ impl TryFromV1<ReservoirNodeV1> for StorageNode {
     ) -> Result<Self, Self::Error> {
         let meta: NodeMeta = try_convert_node_meta(v1.meta)?;
 
+        let initial_volume = try_convert_initial_storage(
+            &meta.name,
+            "initial_volume",
+            v1.initial_volume,
+            v1.initial_volume_pc,
+            v1.max_volume.as_ref(),
+            conversion_data,
+        )?;
+
         let cost = try_convert_node_attr(&meta.name, "cost", v1.cost, parent_node, conversion_data)?;
         let max_volume = try_convert_node_attr(&meta.name, "max_volume", v1.max_volume, parent_node, conversion_data)?;
         let min_volume = try_convert_node_attr(&meta.name, "min_volume", v1.min_volume, parent_node, conversion_data)?;
-
-        let initial_volume =
-            try_convert_initial_storage(&meta.name, "initial_volume", v1.initial_volume, v1.initial_volume_pc)?;
 
         let n = Self {
             meta,
