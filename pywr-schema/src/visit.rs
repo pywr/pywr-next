@@ -375,6 +375,29 @@ impl std::fmt::Display for Owner<'_> {
     }
 }
 
+/// What holds a [`Reference`] in a multi-network model: a component of a network, or a transfer
+/// into a network.
+///
+/// A transfer's reference resolves in the transfer's `from_network`, so without this it would look
+/// the same as one held by a component of that network.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MultiNetworkOwner<'a> {
+    /// A component of the network the reference resolves in.
+    Component(Owner<'a>),
+    /// The metric of the transfer `name`, listed under `to_network`.
+    Transfer { to_network: &'a str, name: &'a str },
+}
+
+/// The owner's kind and name, as [`Owner`]'s: ``transfer `inflow` into network `network2` ``.
+impl std::fmt::Display for MultiNetworkOwner<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Component(owner) => owner.fmt(f),
+            Self::Transfer { to_network, name } => write!(f, "transfer `{name}` into network `{to_network}`"),
+        }
+    }
+}
+
 /// A trait for recursively visiting every reference a schema component makes by name.
 ///
 /// It reaches what [`VisitMetrics`] cannot, since an [`IndexMetric`] is not a [`Metric`] and its
@@ -387,7 +410,7 @@ impl std::fmt::Display for Owner<'_> {
 /// [`NetworkSchema::visit_owned_references`](crate::NetworkSchema::visit_owned_references).
 /// For a multi-network model, use
 /// [`MultiNetworkModelSchema::visit_network_references`](crate::MultiNetworkModelSchema::visit_network_references),
-/// which also gives the network each reference resolves in.
+/// which also gives the network each reference resolves in and what holds it.
 pub trait VisitReferences {
     fn visit_references<F: FnMut(Reference<'_>)>(&self, _visitor: &mut F) {}
 
