@@ -885,6 +885,40 @@ pub enum NetworkSchemaRef {
     Inline(NetworkSchema),
 }
 
+/// Visits the path of a network given by path, or the paths in an inline network.
+///
+/// The paths inside a network given by path are not visited, since the network is not read.
+impl VisitPaths for NetworkSchemaRef {
+    fn visit_paths<F: FnMut(&Path)>(&self, visitor: &mut F) {
+        match self {
+            Self::Path(path) => visitor(path),
+            Self::Inline(network) => network.visit_paths(visitor),
+        }
+    }
+
+    fn visit_paths_mut<F: FnMut(&mut PathBuf)>(&mut self, visitor: &mut F) {
+        match self {
+            Self::Path(path) => visitor(path),
+            Self::Inline(network) => network.visit_paths_mut(visitor),
+        }
+    }
+}
+
+/// Visits the metrics of an inline network. A network given by path is not read, so it has none.
+impl VisitMetrics for NetworkSchemaRef {
+    fn visit_metrics<F: FnMut(&Metric)>(&self, visitor: &mut F) {
+        if let Self::Inline(network) = self {
+            network.visit_metrics(visitor);
+        }
+    }
+
+    fn visit_metrics_mut<F: FnMut(&mut Metric)>(&mut self, visitor: &mut F) {
+        if let Self::Inline(network) = self {
+            network.visit_metrics_mut(visitor);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::NetworkSchema;
