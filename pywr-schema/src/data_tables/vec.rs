@@ -175,7 +175,8 @@ where
             None => {
                 return Err(TableError::NotEnoughHeaderRows {
                     path: path.to_path_buf(),
-                    found: r,
+                    // An empty file has no header row at all.
+                    found: if col_headers.is_empty() { 0 } else { r },
                     expected: N,
                 });
             }
@@ -220,4 +221,39 @@ where
         .collect();
 
     Ok(VecTable { values })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::FileSystem;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    #[test]
+    fn test_load_csv_col_vec_table_not_enough_header_rows() {
+        let mut file = NamedTempFile::new().unwrap();
+        writeln!(file, "A,B").unwrap();
+        let result = load_csv_col_vec_table::<2, f64>(&FileSystem, file.path());
+        assert!(matches!(
+            result,
+            Err(TableError::NotEnoughHeaderRows {
+                found: 1,
+                expected: 2,
+                ..
+            })
+        ));
+
+        // Completely empty file.
+        let file = NamedTempFile::new().unwrap();
+        let result = load_csv_col_vec_table::<2, f64>(&FileSystem, file.path());
+        assert!(matches!(
+            result,
+            Err(TableError::NotEnoughHeaderRows {
+                found: 0,
+                expected: 2,
+                ..
+            })
+        ));
+    }
 }
