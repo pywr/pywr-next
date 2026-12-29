@@ -166,8 +166,9 @@ jobs:
         platform:
           - runner: macos-26-intel
             target: x86_64
-          - runner: macos-26
-            target: aarch64
+          # macOS arm64 is disabled for now: GitHub's hosted arm64 runners often never pick up the job.
+          # - runner: macos-26
+          #   target: aarch64
     steps:
       - uses: actions/checkout@v7
         with:
@@ -223,9 +224,10 @@ jobs:
           - runner: macos-26-intel
             architecture: x64
             artifact: wheels-macos-x86_64
-          - runner: macos-26
-            architecture: arm64
-            artifact: wheels-macos-aarch64
+          # macOS arm64 is disabled for now: GitHub's hosted arm64 runners often never pick up the job.
+          # - runner: macos-26
+          #   architecture: arm64
+          #   artifact: wheels-macos-aarch64
     steps:
       - uses: actions/checkout@v7
         with:
