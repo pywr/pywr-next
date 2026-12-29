@@ -105,7 +105,7 @@ contain timestamps at the model's resolution: v2 does not automatically resample
 values. Compare the migrated model's results against those of the v1 model before using them.
 
 Optimisation settings are dropped without an error: a v1 parameter's `is_variable`, and its bounds, are not converted,
-so add the v2 `variable` settings to any parameter that should be optimised.
+so define the variables in a separate problem config. See [Optimisation](./optimisation.md).
 
 Such manual changes can be applied using, for example, a `patch_model` function.
 This function will make arbitrary changes to the model definition.
