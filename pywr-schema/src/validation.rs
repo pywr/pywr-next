@@ -337,10 +337,14 @@ pub enum ParameterProblem {
     NotPositive(&'static str),
     #[error("`window_size` is 0.")]
     ZeroWindowSize,
+    #[error("`min_values` is 0, but at least one value is needed to aggregate.")]
+    ZeroMinValues,
     #[error("`min_values` is {min_values}, but the window holds only {window_size}, so it never fills.")]
     MinValuesAboveWindow { min_values: u64, window_size: u64 },
     #[error("The `AnyNonZero` `tolerance` must not be negative.")]
     NegativeTolerance,
+    #[error("The `Percentile` `q` must be from 0 to 100.")]
+    PercentileOutOfRange,
     #[error("`min` is above `max`.")]
     MinAboveMax,
     #[error("`discount_rate` must be above -1.")]
@@ -464,6 +468,13 @@ pub enum MetricSetProblem {
     Literal { index: usize },
     #[error("The scenario group `{group}` is filtered more than once in `scenarios`.")]
     DuplicateScenarioGroup { group: String },
+    /// A problem with the aggregation function of its aggregator, or of one of the aggregator's
+    /// children. `aggregator` is the path to which, such as `aggregator.child`.
+    #[error("The aggregation function of its `{aggregator}` is invalid: {problem}")]
+    InvalidAggFunc {
+        aggregator: String,
+        problem: ParameterProblem,
+    },
 }
 
 /// A problem with a model that is not about any one of its networks, found by

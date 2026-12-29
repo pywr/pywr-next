@@ -146,6 +146,28 @@ pub struct MetricAggregator {
     pub child: Option<Box<MetricAggregator>>,
 }
 
+impl MetricAggregator {
+    /// The problems with the aggregation functions of this aggregator and its children.
+    fn problems(&self) -> Vec<MetricSetProblem> {
+        let mut problems = Vec::new();
+        let mut path = "aggregator".to_string();
+        let mut next = Some(self);
+
+        while let Some(aggregator) = next {
+            let found = aggregator.func.validate().err().unwrap_or_default();
+            problems.extend(found.into_iter().map(|problem| MetricSetProblem::InvalidAggFunc {
+                aggregator: path.clone(),
+                problem,
+            }));
+
+            path.push_str(".child");
+            next = aggregator.child.as_deref();
+        }
+
+        problems
+    }
+}
+
 #[cfg(feature = "core")]
 impl MetricAggregator {
     fn load(&self, data_path: Option<&Path>) -> Result<pywr_core::recorders::Aggregator, SchemaError> {
@@ -375,6 +397,8 @@ impl MetricSet {
             }
         }
 
+        problems.extend(self.aggregator.iter().flat_map(MetricAggregator::problems));
+
         if problems.is_empty() { Ok(()) } else { Err(problems) }
     }
 
@@ -486,7 +510,8 @@ impl MetricSet {
 #[cfg(test)]
 mod tests {
     use super::MetricSet;
-    use crate::validation::MetricSetProblem::{DuplicateScenarioGroup, Literal};
+    use crate::validation::MetricSetProblem::{DuplicateScenarioGroup, InvalidAggFunc, Literal};
+    use crate::validation::ParameterProblem::{NegativeTolerance, PercentileOutOfRange};
     #[cfg(feature = "core")]
     use crate::{FileSystem, ModelSchema};
     #[cfg(feature = "core")]
@@ -684,5 +709,36 @@ mod tests {
             };
             assert!(failed, "{filter}");
         }
+    }
+
+    /// [`MetricSet::validate`] should check the function of the aggregator and of each child.
+    #[test]
+    fn test_validate_checks_each_aggregator() {
+        let metric_set = |aggregator: serde_json::Value| -> MetricSet {
+            serde_json::from_value(json!({ "meta": { "name": "outputs" }, "aggregator": aggregator })).unwrap()
+        };
+        let percentile = |q: f64| json!({ "type": "Percentile", "q": q });
+
+        assert_eq!(
+            metric_set(json!({
+                "func": percentile(150.0),
+                "child": {
+                    "func": percentile(50.0),
+                    "child": { "func": { "type": "AnyNonZero", "tolerance": -1.0 } }
+                }
+            }))
+            .validate(),
+            Err(vec![
+                InvalidAggFunc {
+                    aggregator: "aggregator".to_string(),
+                    problem: PercentileOutOfRange,
+                },
+                InvalidAggFunc {
+                    aggregator: "aggregator.child.child".to_string(),
+                    problem: NegativeTolerance,
+                },
+            ])
+        );
+        assert_eq!(metric_set(json!({ "func": percentile(95.0) })).validate(), Ok(()));
     }
 }
