@@ -175,12 +175,13 @@ fn load_csv_row_col_scalar_table<const R: usize, const C: usize, const N: usize>
     // Read the column headers
     // Skip the first C columns which are for the row keys
     // Each header is a vector of strings, one for each row header
-    let mut col_headers: Vec<Vec<String>> = rdr
-        .headers()
-        .map_err(|source| TableError::Csv {
-            path: path.to_path_buf(),
-            source,
-        })?
+    let headers = rdr.headers().map_err(|source| TableError::Csv {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    // An empty file has no header row at all.
+    let file_is_empty = headers.is_empty();
+    let mut col_headers: Vec<Vec<String>> = headers
         .iter()
         .skip(C)
         .map(|s| {
@@ -209,7 +210,7 @@ fn load_csv_row_col_scalar_table<const R: usize, const C: usize, const N: usize>
             None => {
                 return Err(TableError::NotEnoughHeaderRows {
                     path: path.to_path_buf(),
-                    found: r,
+                    found: if file_is_empty { 0 } else { r },
                     expected: R,
                 });
             }
@@ -374,7 +375,8 @@ fn load_csv_cols_scalar_table<const N: usize>(
             None => {
                 return Err(TableError::NotEnoughHeaderRows {
                     path: path.to_path_buf(),
-                    found: r,
+                    // An empty file has no header row at all.
+                    found: if col_headers.is_empty() { 0 } else { r },
                     expected: N,
                 });
             }
@@ -401,7 +403,8 @@ fn load_csv_cols_scalar_table<const N: usize>(
         [row] => row,
         [] => {
             return Err(TableError::TooFewRows {
-                found: N,
+                // An empty file has no header row at all.
+                found: if col_headers.is_empty() { 0 } else { N },
                 expected: 1 + N,
             });
         }
@@ -581,7 +584,7 @@ mod tests {
         // Completely empty file.
         let file = NamedTempFile::new().unwrap();
         let result = load_csv_cols_scalar_table::<1>(&FileSystem, file.path());
-        assert!(matches!(result, Err(TableError::TooFewRows { .. })));
+        assert!(matches!(result, Err(TableError::TooFewRows { found: 0, expected: 2 })));
     }
 
     #[test]
@@ -593,6 +596,58 @@ mod tests {
             result,
             Err(TableError::NotEnoughHeaderRows {
                 found: 1,
+                expected: 2,
+                ..
+            })
+        ));
+
+        // Completely empty file.
+        let file = NamedTempFile::new().unwrap();
+        let result = load_csv_cols_scalar_table::<2>(&FileSystem, file.path());
+        assert!(matches!(
+            result,
+            Err(TableError::NotEnoughHeaderRows {
+                found: 0,
+                expected: 2,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn test_load_csv_row_col_scalar_table_not_enough_header_rows() {
+        let mut file = NamedTempFile::new().unwrap();
+        writeln!(file, "key,A,B").unwrap();
+        let result = load_csv_row_col_scalar_table::<2, 1, 3>(&FileSystem, file.path());
+        assert!(matches!(
+            result,
+            Err(TableError::NotEnoughHeaderRows {
+                found: 1,
+                expected: 2,
+                ..
+            })
+        ));
+
+        // A header row with only the row key columns is not an empty file.
+        let mut file = NamedTempFile::new().unwrap();
+        writeln!(file, "key").unwrap();
+        let result = load_csv_row_col_scalar_table::<2, 1, 3>(&FileSystem, file.path());
+        assert!(matches!(
+            result,
+            Err(TableError::NotEnoughHeaderRows {
+                found: 1,
+                expected: 2,
+                ..
+            })
+        ));
+
+        // Completely empty file.
+        let file = NamedTempFile::new().unwrap();
+        let result = load_csv_row_col_scalar_table::<2, 1, 3>(&FileSystem, file.path());
+        assert!(matches!(
+            result,
+            Err(TableError::NotEnoughHeaderRows {
+                found: 0,
                 expected: 2,
                 ..
             })
