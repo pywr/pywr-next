@@ -475,6 +475,24 @@ pub enum MetricSetProblem {
         aggregator: String,
         problem: ParameterProblem,
     },
+    #[error("The `time_filter` of its `{aggregator}` has no `include` or `exclude` periods.")]
+    NoTimeFilterPeriods { aggregator: String },
+    #[error("A `Months` period of the `time_filter` of its `{aggregator}` has no `months`.")]
+    NoTimeFilterMonths { aggregator: String },
+    #[error("The `time_filter` of its `{aggregator}` has month {month}, but months are from 1 to 12.")]
+    InvalidMonth { aggregator: String, month: u8 },
+    #[error("The `time_filter` of its `{aggregator}` has day {day}, but days of the year are from 1 to 366.")]
+    InvalidDayOfYear { aggregator: String, day: u16 },
+    #[error("The `time_filter` of its `{aggregator}` has month {month} and day {day}, which is not a day of the year.")]
+    InvalidMonthDay { aggregator: String, month: u8, day: u8 },
+    #[error(
+        "The `time_filter` of its `{aggregator}` has a `DateRange` whose `end` ({end}) is before its `start` ({start})."
+    )]
+    DateRangeEndBeforeStart {
+        aggregator: String,
+        start: jiff::civil::Date,
+        end: jiff::civil::Date,
+    },
 }
 
 /// A problem with a model that is not about any one of its networks, found by

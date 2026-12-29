@@ -316,8 +316,9 @@ mod tests {
             .aggregated_value()
             .expect("No results found");
 
-        // 91 in each of the two scenarios, summed by the scenario function.
-        assert_approx_eq!(f64, result, 182.0);
+        // 92 in each of the two scenarios, summed by the scenario function: 91 periods of 4 days
+        // and the last, of 31 December.
+        assert_approx_eq!(f64, result, 184.0);
     }
 
     fn memory2_str() -> String {

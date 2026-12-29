@@ -1,7 +1,7 @@
 use crate::metric::{MetricConsumerPhase, MetricF64, MetricF64Error, MetricF64ResolutionError, UnresolvedMetricF64};
 use crate::network::{Network, ResolutionMaps};
 use crate::node::{CoreNodeAttribute, Node, UnresolvedNode};
-use crate::recorders::aggregator::{Aggregator, AggregatorState, PeriodValue};
+use crate::recorders::aggregator::{AggValues, Aggregator, AggregatorState, PeriodValue};
 use crate::scenario::{ScenarioFilter, ScenarioIndex, ScenarioSelectionError};
 use crate::state::State;
 use crate::timestep::Timestep;
@@ -80,15 +80,21 @@ impl UnresolvedOutputMetric {
 
 #[derive(Debug, Clone)]
 pub struct MetricSetState {
-    // Populated with any yielded values from the last processing.
-    current_values: Option<Vec<PeriodValue<f64>>>,
+    // The rows of values from the last processing, each with a value of every metric.
+    current_rows: Vec<Vec<PeriodValue<f64>>>,
     // If the metric set aggregates then this state tracks the aggregation of each metric
     aggregation_states: Option<Vec<AggregatorState>>,
 }
 
 impl MetricSetState {
-    pub fn current_values(&self) -> Option<&[PeriodValue<f64>]> {
-        self.current_values.as_deref()
+    /// The rows of values from the last time-step saved, or from finalising, in order. Each row
+    /// has a value of every metric, for the same period.
+    ///
+    /// Without an aggregator there is one row of each time-step. With one, there is a row of each
+    /// aggregation period that ended: none for most time-steps, and more than one when a value
+    /// completes more than one period, such as when finalising nested aggregators.
+    pub fn current_rows(&self) -> &[Vec<PeriodValue<f64>>] {
+        &self.current_rows
     }
 }
 
@@ -98,6 +104,23 @@ pub enum MetricSetSaveError {
     MetricF64Error(#[from] MetricF64Error),
     #[error("Metric set `{name}` has an aggregator, but its state was set up without one.")]
     AggregationStateMissing { name: String },
+}
+
+/// The rows of the aggregated values of each metric: the first value of every metric, then the
+/// second, and so on.
+///
+/// # Panics
+///
+/// If the metrics have different numbers of values, which their aggregators never give.
+fn rows_of(per_metric: Vec<AggValues>) -> Vec<Vec<PeriodValue<f64>>> {
+    let row_count = per_metric.first().map_or(0, |values| values.len());
+    assert!(
+        per_metric.iter().all(|values| values.len() == row_count),
+        "The metrics of a metric set gave different numbers of aggregated values."
+    );
+    (0..row_count)
+        .map(|row| per_metric.iter().map(|values| values[row]).collect())
+        .collect()
 }
 
 /// The items of `all`, one for each scenario of the domain in order, at `positions`; or all of
@@ -167,7 +190,7 @@ impl MetricSet {
     /// Setup a new [`MetricSetState`] for this [`MetricSet`].
     pub fn setup(&self) -> MetricSetState {
         MetricSetState {
-            current_values: None,
+            current_rows: Vec::new(),
             aggregation_states: self
                 .aggregator
                 .as_ref()
@@ -207,31 +230,17 @@ impl MetricSet {
                 }
             })?;
 
-            // Collect any aggregated values. This will remain empty if the aggregator yields
-            // no values. However, if there are values we will expect the same number of aggregated
-            // values as the input values / metrics.
-            let mut agg_values = Vec::with_capacity(values.len());
-            // Use a for loop instead of using an iterator because we need to execute the
-            // `append_value` method on all aggregators.
-            for (value, current_state) in values.iter().zip(aggregation_states.iter_mut()) {
-                if let Some(agg_value) = aggregator.append_value(current_state, *value) {
-                    agg_values.push(agg_value);
-                }
-            }
+            // Each metric's aggregator yields the same number of values, because the periods
+            // depend only on time.
+            let per_metric: Vec<AggValues> = values
+                .iter()
+                .zip(aggregation_states.iter_mut())
+                .map(|(value, current_state)| aggregator.append_value(current_state, *value))
+                .collect();
 
-            let agg_values = if agg_values.is_empty() {
-                None
-            } else if agg_values.len() == values.len() {
-                Some(agg_values)
-            } else {
-                // This should never happen because the aggregator should either yield no values
-                // or the same number of values as the input metrics.
-                unreachable!("Some values were aggregated and some were not!");
-            };
-
-            internal_state.current_values = agg_values;
+            internal_state.current_rows = rows_of(per_metric);
         } else {
-            internal_state.current_values = Some(values);
+            internal_state.current_rows = vec![values];
         }
 
         Ok(())
@@ -244,14 +253,14 @@ impl MetricSet {
                 .as_mut()
                 .expect("Aggregation state expected for metric set with aggregator!");
 
-            let final_values = aggregation_states
+            let per_metric: Vec<AggValues> = aggregation_states
                 .iter_mut()
                 .map(|current_state| aggregator.finalise(current_state))
-                .collect::<Option<Vec<_>>>();
+                .collect();
 
-            internal_state.current_values = final_values;
+            internal_state.current_rows = rows_of(per_metric);
         } else {
-            internal_state.current_values = None;
+            internal_state.current_rows = Vec::new();
         }
     }
 }

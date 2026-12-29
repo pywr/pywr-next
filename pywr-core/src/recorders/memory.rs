@@ -27,6 +27,10 @@ pub enum AggregationError {
         "The scenario groups {groups:?} are not aggregated, so there is no single value. Use the aggregated values of each group instead."
     )]
     ScenarioGroupsNotAggregated { groups: Vec<String> },
+    #[error(
+        "The metric set gave no values to aggregate. Its aggregator may give none for the period of the run, such as when its time filter excludes all of it."
+    )]
+    NoValues,
 }
 
 /// One step of a per-group scenario aggregation, which aggregates over one scenario group.
@@ -354,6 +358,11 @@ impl MemoryRecorderResult {
     /// Aggregate the saved data with the given order, leaving any scenario groups that the
     /// aggregation does not aggregate.
     fn aggregate(&self, order: AggregationOrder) -> Result<GroupedValues, AggregationError> {
+        // Every scenario has the same periods, so either all or none of them have values.
+        if self.data.iter().any(|time_data| time_data.is_empty()) {
+            return Err(AggregationError::NoValues);
+        }
+
         let scenario_values = match order {
             AggregationOrder::MetricTimeScenario => self.scenario_values_metric_time()?,
             AggregationOrder::TimeMetricScenario => self.scenario_values_time_metric()?,
@@ -629,8 +638,8 @@ impl Recorder for MemoryRecorder {
                 }
             })?;
 
-            if let Some(current_values) = metric_set_state.current_values() {
-                scenario_data.push(current_values.into());
+            for current_values in metric_set_state.current_rows() {
+                scenario_data.push(current_values.as_slice().into());
             }
         }
 
@@ -663,8 +672,8 @@ impl Recorder for MemoryRecorder {
                 }
             })?;
 
-            if let Some(current_values) = metric_set_state.current_values() {
-                scenario_data.push(current_values.into());
+            for current_values in metric_set_state.current_rows() {
+                scenario_data.push(current_values.as_slice().into());
             }
         }
 

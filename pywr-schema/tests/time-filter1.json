@@ -1,0 +1,295 @@
+{
+  "metadata": {
+    "title": "Metric set aggregators with time filters",
+    "description": "A demand that follows a monthly profile for a year, recorded by metric sets whose aggregators include or exclude some days of the year.",
+    "minimum_version": "0.1"
+  },
+  "time": {
+    "start": "2021-01-01",
+    "end": "2021-12-31",
+    "timestep": {
+      "type": "Days",
+      "days": 1
+    }
+  },
+  "network": {
+    "nodes": [
+      {
+        "meta": {
+          "name": "supply1"
+        },
+        "type": "Input",
+        "max_flow": {
+          "type": "Literal",
+          "value": 100.0
+        }
+      },
+      {
+        "meta": {
+          "name": "demand1"
+        },
+        "type": "Output",
+        "max_flow": {
+          "type": "Parameter",
+          "name": "demand"
+        },
+        "cost": {
+          "type": "Literal",
+          "value": -10.0
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from_node": "supply1",
+        "to_node": "demand1"
+      }
+    ],
+    "parameters": [
+      {
+        "meta": {
+          "name": "demand"
+        },
+        "type": "MonthlyProfile",
+        "values": {
+          "type": "Literal",
+          "values": [
+            1.0,
+            2.0,
+            3.0,
+            4.0,
+            5.0,
+            6.0,
+            7.0,
+            8.0,
+            9.0,
+            10.0,
+            11.0,
+            12.0
+          ]
+        }
+      }
+    ],
+    "metric_sets": [
+      {
+        "meta": {
+          "name": "summer-mean"
+        },
+        "aggregator": {
+          "func": {
+            "type": "Mean"
+          },
+          "time_filter": {
+            "include": [
+              {
+                "type": "Months",
+                "months": [
+                  6,
+                  7,
+                  8
+                ]
+              }
+            ]
+          }
+        },
+        "metrics": [
+          {
+            "type": "Node",
+            "name": "demand1"
+          }
+        ]
+      },
+      {
+        "meta": {
+          "name": "winter-mean"
+        },
+        "aggregator": {
+          "func": {
+            "type": "Mean"
+          },
+          "time_filter": {
+            "include": [
+              {
+                "type": "DayOfYearRange",
+                "start": 335,
+                "end": 31
+              }
+            ]
+          }
+        },
+        "metrics": [
+          {
+            "type": "Node",
+            "name": "demand1"
+          }
+        ]
+      },
+      {
+        "meta": {
+          "name": "annual-count-not-summer"
+        },
+        "aggregator": {
+          "freq": {
+            "type": "Annual"
+          },
+          "func": {
+            "type": "CountNonZero"
+          },
+          "time_filter": {
+            "exclude": [
+              {
+                "type": "Months",
+                "months": [
+                  6,
+                  7,
+                  8
+                ]
+              }
+            ]
+          }
+        },
+        "metrics": [
+          {
+            "type": "Node",
+            "name": "demand1"
+          }
+        ]
+      },
+      {
+        "meta": {
+          "name": "mid-summer-mean"
+        },
+        "aggregator": {
+          "func": {
+            "type": "Mean"
+          },
+          "time_filter": {
+            "include": [
+              {
+                "type": "MonthDayRange",
+                "start": {
+                  "month": 6,
+                  "day": 15
+                },
+                "end": {
+                  "month": 9,
+                  "day": 15
+                }
+              }
+            ]
+          }
+        },
+        "metrics": [
+          {
+            "type": "Node",
+            "name": "demand1"
+          }
+        ]
+      },
+      {
+        "meta": {
+          "name": "min-after-warm-up"
+        },
+        "aggregator": {
+          "func": {
+            "type": "Min"
+          },
+          "time_filter": {
+            "exclude": [
+              {
+                "type": "DateRange",
+                "start": "2021-01-01",
+                "end": "2021-03-31"
+              }
+            ]
+          }
+        },
+        "metrics": [
+          {
+            "type": "Node",
+            "name": "demand1"
+          }
+        ]
+      },
+      {
+        "meta": {
+          "name": "summer-mean-after-warm-up"
+        },
+        "aggregator": {
+          "func": {
+            "type": "Mean"
+          },
+          "time_filter": {
+            "include": [
+              {
+                "type": "Months",
+                "months": [
+                  6,
+                  7,
+                  8
+                ]
+              }
+            ],
+            "exclude": [
+              {
+                "type": "DateRange",
+                "start": "2021-01-01",
+                "end": "2021-06-30"
+              }
+            ]
+          }
+        },
+        "metrics": [
+          {
+            "type": "Node",
+            "name": "demand1"
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "meta": {
+          "name": "summer-mean"
+        },
+        "type": "Memory",
+        "metric_set": "summer-mean"
+      },
+      {
+        "meta": {
+          "name": "winter-mean"
+        },
+        "type": "Memory",
+        "metric_set": "winter-mean"
+      },
+      {
+        "meta": {
+          "name": "annual-count-not-summer"
+        },
+        "type": "Memory",
+        "metric_set": "annual-count-not-summer"
+      },
+      {
+        "meta": {
+          "name": "mid-summer-mean"
+        },
+        "type": "Memory",
+        "metric_set": "mid-summer-mean"
+      },
+      {
+        "meta": {
+          "name": "min-after-warm-up"
+        },
+        "type": "Memory",
+        "metric_set": "min-after-warm-up"
+      },
+      {
+        "meta": {
+          "name": "summer-mean-after-warm-up"
+        },
+        "type": "Memory",
+        "metric_set": "summer-mean-after-warm-up"
+      }
+    ]
+  }
+}
