@@ -70,6 +70,21 @@ impl AnyNonZero {
     }
 }
 
+/// Settings for the [`AggFunc::Percentile`] aggregation function.
+///
+/// The percentile is interpolated linearly between the two closest ranks, as numpy's `percentile`
+/// does by default, and each value counts once whatever the length of its time-step. Values that
+/// include a NaN give NaN.
+///
+/// For a flow duration curve, the flow exceeded `p`% of the time is the `100 - p` percentile: Q95,
+/// a low flow, is `q` of 5.
+#[derive(Deserialize, Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[serde(deny_unknown_fields)]
+pub struct Percentile {
+    /// The percentile to calculate, from 0 (the minimum) to 100 (the maximum).
+    pub q: f64,
+}
+
 /// Aggregation functions for float values.
 ///
 /// This enum defines the possible aggregation functions that can be applied to float metrics.
@@ -94,6 +109,8 @@ pub enum AggFunc {
     CountNonZero,
     /// Returns 1 if any value is non-zero, within a tolerance, otherwise 0.
     AnyNonZero(AnyNonZero),
+    /// The `q`-th percentile of the values, interpolated linearly between ranks.
+    Percentile(Percentile),
     /// A function implemented in Python, called with the list of values.
     Python(PythonAggFunc),
 }
@@ -105,6 +122,9 @@ impl AggFunc {
             Self::AnyNonZero(AnyNonZero {
                 tolerance: Some(tolerance),
             }) if *tolerance < 0.0 => Err(vec![ParameterProblem::NegativeTolerance]),
+            Self::Percentile(Percentile { q }) if !(0.0..=100.0).contains(q) => {
+                Err(vec![ParameterProblem::PercentileOutOfRange])
+            }
             _ => Ok(()),
         }
     }
@@ -122,6 +142,7 @@ impl AggFunc {
             Self::Mean => Ok(pywr_core::agg_funcs::AggFuncF64::Mean),
             Self::CountNonZero => Ok(pywr_core::agg_funcs::AggFuncF64::CountNonZero),
             Self::AnyNonZero(agg_func) => Ok(agg_func.load()?),
+            Self::Percentile(Percentile { q }) => Ok(pywr_core::agg_funcs::AggFuncF64::Percentile { q: *q }),
             #[cfg(feature = "pyo3")]
             Self::Python(py_func) => Ok(pywr_core::agg_funcs::AggFuncF64::Python(py_func.load(data_path)?)),
             #[cfg(not(feature = "pyo3"))]

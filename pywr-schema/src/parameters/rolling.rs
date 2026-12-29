@@ -33,12 +33,16 @@ pub struct RollingParameter {
     pub agg_func: AggFunc,
 }
 
-/// Check that the window holds a value, and can hold `min_values` of them.
+/// Check that the window holds a value, and that `min_values` is at least one and fits in it. With
+/// a `min_values` of zero the first time-step would aggregate an empty window.
 fn check_window(window_size: u64, min_values: Option<u64>) -> Result<(), Vec<ParameterProblem>> {
     let mut problems = Vec::new();
 
     if window_size == 0 {
         problems.push(ParameterProblem::ZeroWindowSize);
+    }
+    if min_values == Some(0) {
+        problems.push(ParameterProblem::ZeroMinValues);
     }
     if let Some(min_values) = min_values.filter(|min_values| *min_values > window_size) {
         problems.push(ParameterProblem::MinValuesAboveWindow {

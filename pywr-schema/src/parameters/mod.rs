@@ -1601,6 +1601,18 @@ mod tests {
                 vec![ZeroWindowSize],
             ),
             (
+                json!({ "type": "Rolling", "metric": x(1.0), "window_size": 3, "min_values": 0, "initial_value": 0.0, "agg_func": { "type": "Percentile", "q": 50.0 } }),
+                vec![ZeroMinValues],
+            ),
+            (
+                json!({ "type": "RollingIndex", "metric": { "type": "Constant", "value": 1 }, "window_size": 3, "min_values": 0, "initial_value": 0, "agg_func": { "type": "Max" } }),
+                vec![ZeroMinValues],
+            ),
+            (
+                json!({ "type": "Rolling", "metric": x(1.0), "window_size": 3, "min_values": 1, "initial_value": 0.0, "agg_func": { "type": "Mean" } }),
+                vec![],
+            ),
+            (
                 json!({ "type": "RollingIndex", "metric": { "type": "Constant", "value": 1 }, "window_size": 3, "min_values": 4, "initial_value": 0, "agg_func": { "type": "Max" } }),
                 vec![MinValuesAboveWindow {
                     min_values: 4,
