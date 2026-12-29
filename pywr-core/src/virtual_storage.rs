@@ -161,7 +161,7 @@ impl VirtualStorageNodeBuilder {
                     })?
                     .try_into()
                     .map_err(|source| VirtualStorageNodeBuilderError::CouldNotSimplifyMetricF64 {
-                        attr: "max_volume".to_string(),
+                        attr: "min_volume".to_string(),
                         source,
                     })
             })
