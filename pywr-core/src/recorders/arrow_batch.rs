@@ -53,7 +53,8 @@ pub(super) struct PendingBatch {
 }
 
 impl PendingBatch {
-    /// Appends a row of the metric set's current values in each scenario it saves, if it has any.
+    /// Appends a row for each row of the metric set's current values, with the values of each
+    /// scenario it saves, if it has any.
     ///
     /// `metric_set_states` has the states of every scenario of the domain, and `scenarios` the
     /// positions of the `scenario_count` scenarios the metric set saves, or `None` if it saves
@@ -66,7 +67,6 @@ impl PendingBatch {
         metric_count: usize,
         scenario_count: usize,
     ) -> Result<(), MetricSetBatchError> {
-        let mut time_start_end: Option<(DateTime, DateTime)> = None;
         let saved_count = scenarios.map_or(metric_set_states.len(), <[usize]>::len);
         if saved_count != scenario_count {
             return Err(MetricSetBatchError::ScenarioCount {
@@ -83,55 +83,66 @@ impl PendingBatch {
                 actual: metric_set_states.len(),
             });
         }
-        let mut all_values: Vec<Option<f64>> = Vec::with_capacity(metric_count * scenario_count);
+        // The rows of each scenario the metric set saves.
+        let scenario_rows = select_scenarios(metric_set_states, scenarios)
+            .map(|scenario_states| {
+                scenario_states
+                    .get(*metric_set_idx.deref())
+                    .map(MetricSetState::current_rows)
+                    .ok_or(MetricSetBatchError::MetricSetIndexNotFound { index: metric_set_idx })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let row_count = scenario_rows.iter().map(|rows| rows.len()).max().unwrap_or(0);
 
-        for scenario_states in select_scenarios(metric_set_states, scenarios) {
-            let values = scenario_states
-                .get(*metric_set_idx.deref())
-                .ok_or(MetricSetBatchError::MetricSetIndexNotFound { index: metric_set_idx })?
-                .current_values();
-            match values {
-                None => {
-                    // If the metric set is missing for this scenario, fill in `None` values for all metrics.
-                    all_values.extend(std::iter::repeat_n(None, metric_count));
-                }
-                Some(values) => {
-                    if values.len() != metric_count {
-                        return Err(MetricSetBatchError::MetricCount {
-                            expected: metric_count,
-                            actual: values.len(),
-                        });
+        for row in 0..row_count {
+            let mut time_start_end: Option<(DateTime, DateTime)> = None;
+            let mut all_values: Vec<Option<f64>> = Vec::with_capacity(metric_count * scenario_count);
+
+            for rows in &scenario_rows {
+                let values = rows.get(row).map(Vec::as_slice);
+                match values {
+                    None => {
+                        // If the metric set is missing for this scenario, fill in `None` values for all metrics.
+                        all_values.extend(std::iter::repeat_n(None, metric_count));
                     }
-                    if let Some((start, end)) = time_start_end {
-                        if values.iter().any(|value| value.start != start || value.end() != end) {
-                            return Err(MetricSetBatchError::InconsistentPeriods);
+                    Some(values) => {
+                        if values.len() != metric_count {
+                            return Err(MetricSetBatchError::MetricCount {
+                                expected: metric_count,
+                                actual: values.len(),
+                            });
                         }
-                    } else {
-                        let first = values
-                            .first()
-                            .ok_or(MetricSetBatchError::MetricCount { expected: 1, actual: 0 })?;
+                        if let Some((start, end)) = time_start_end {
+                            if values.iter().any(|value| value.start != start || value.end() != end) {
+                                return Err(MetricSetBatchError::InconsistentPeriods);
+                            }
+                        } else {
+                            let first = values
+                                .first()
+                                .ok_or(MetricSetBatchError::MetricCount { expected: 1, actual: 0 })?;
 
-                        if values
-                            .iter()
-                            .any(|value| value.start != first.start || value.end() != first.end())
-                        {
-                            return Err(MetricSetBatchError::InconsistentPeriods);
+                            if values
+                                .iter()
+                                .any(|value| value.start != first.start || value.end() != first.end())
+                            {
+                                return Err(MetricSetBatchError::InconsistentPeriods);
+                            }
+
+                            time_start_end = Some((first.start, first.end()));
                         }
 
-                        time_start_end = Some((first.start, first.end()));
+                        all_values.extend(values.iter().map(|value| Some(value.value)));
                     }
+                };
+            }
 
-                    all_values.extend(values.iter().map(|value| Some(value.value)));
-                }
-            };
-        }
-
-        if let Some((start, end)) = time_start_end {
-            self.rows.push(MetricSetRow {
-                time_start: jiff_datetime_to_arrow_timestamp_ms(&start)?,
-                time_end: jiff_datetime_to_arrow_timestamp_ms(&end)?,
-                values: all_values,
-            });
+            if let Some((start, end)) = time_start_end {
+                self.rows.push(MetricSetRow {
+                    time_start: jiff_datetime_to_arrow_timestamp_ms(&start)?,
+                    time_end: jiff_datetime_to_arrow_timestamp_ms(&end)?,
+                    values: all_values,
+                });
+            }
         }
         Ok(())
     }

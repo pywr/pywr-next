@@ -42,38 +42,46 @@ struct Internal {
 
 impl CsvWideFmtOutput {
     fn write_values(&self, metric_set_states: &[Vec<MetricSetState>], internal: &mut Internal) -> Result<(), CsvError> {
-        let mut row = Vec::new();
-
-        // Iterate through all scenario's state
-        for ms_scenario_states in metric_set_states.iter() {
-            let metric_set_state =
+        // The rows of each scenario's state.
+        let scenario_rows = metric_set_states
+            .iter()
+            .map(|ms_scenario_states| {
                 ms_scenario_states
                     .get(*self.metric_set_idx.deref())
+                    .map(MetricSetState::current_rows)
                     .ok_or(CsvError::MetricSetIndexNotFound {
                         index: self.metric_set_idx,
-                    })?;
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let row_count = scenario_rows.iter().map(|rows| rows.len()).max().unwrap_or(0);
 
-            if let Some(current_values) = metric_set_state.current_values() {
+        for row_index in 0..row_count {
+            let mut row = Vec::new();
+
+            for current_values in scenario_rows.iter().filter_map(|rows| rows.get(row_index)) {
                 let values = current_values
                     .iter()
                     .map(|v| format!("{:.2}", v.value))
                     .collect::<Vec<_>>();
 
                 // If the row is empty, add the start time
-                if row.is_empty() {
-                    row.push(current_values.first().unwrap().start.to_string())
+                if row.is_empty()
+                    && let Some(first) = current_values.first()
+                {
+                    row.push(first.start.to_string())
                 }
 
                 row.extend(values);
             }
-        }
 
-        // Only write
-        if row.len() > 1 {
-            internal.writer.write_record(row).map_err(|source| CsvError::CSVError {
-                path: self.filename.clone(),
-                source,
-            })?;
+            // Only write
+            if row.len() > 1 {
+                internal.writer.write_record(row).map_err(|source| CsvError::CSVError {
+                    path: self.filename.clone(),
+                    source,
+                })?;
+            }
         }
 
         Ok(())
@@ -265,7 +273,7 @@ impl CsvLongFmtOutput {
                     .get(*metric_set_idx.deref())
                     .ok_or(CsvError::MetricSetIndexNotFound { index: *metric_set_idx })?;
 
-                if let Some(current_values) = metric_set_state.current_values() {
+                for current_values in metric_set_state.current_rows() {
                     let metric_set = network
                         .get_metric_set(*metric_set_idx)
                         .ok_or(CsvError::MetricSetIndexNotFound { index: *metric_set_idx })?;

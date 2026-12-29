@@ -192,7 +192,8 @@ impl Recorder for SnapshotRecorder {
                     .get(*metric_set_idx.deref())
                     .ok_or(RecorderSaveError::MetricSetIndexNotFound { index: *metric_set_idx })?;
 
-                if let Some(values) = metric_set_state.current_values() {
+                // The latest row, if a time-step completed more than one.
+                if let Some(values) = metric_set_state.current_rows().last() {
                     let values = values.iter().map(|v| v.value).collect::<Vec<f64>>();
                     ms_data.push(values);
                 }
