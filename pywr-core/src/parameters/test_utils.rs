@@ -10,6 +10,7 @@ use crate::network::ResolutionMaps;
 use crate::scenario::ScenarioIndex;
 use crate::state::{ConstParameterValues, ConstParameterValuesError, MultiValue, SimpleParameterValues};
 use crate::timestep::Timestep;
+use std::any::Any;
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::marker::PhantomData;
@@ -198,7 +199,7 @@ impl TestParameterState {
 pub(crate) fn test_parameter_state(state: &Option<Box<dyn ParameterState>>) -> Option<&TestParameterState> {
     state
         .as_deref()
-        .and_then(|state| state.as_any().downcast_ref::<TestParameterState>())
+        .and_then(|state| (state as &dyn Any).downcast_ref::<TestParameterState>())
 }
 
 #[derive(Debug)]
@@ -299,7 +300,7 @@ impl<T> TestParameter<T> {
         }
         let state = internal_state
             .as_deref_mut()
-            .and_then(|state| state.as_any_mut().downcast_mut::<TestParameterState>())
+            .and_then(|state| (state as &mut dyn Any).downcast_mut::<TestParameterState>())
             .ok_or_else(|| "missing or invalid probe state".to_string())?;
         if state.owner != self.meta.name.to_string() {
             return Err("probe state belongs to another parameter".to_string());
