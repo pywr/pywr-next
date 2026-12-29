@@ -323,7 +323,8 @@ pub enum VirtualStorageReset {
     /// Reset every `months` months, in the first time-step of a month.
     ///
     /// `initial_months` is the number of months of the first period that passed before the first
-    /// time-step. It brings the first reset forward.
+    /// time-step. It brings the first reset forward. If it equals `months`, the first reset is in
+    /// the first time-step.
     NumberOfMonths {
         months: i32,
         initial_months: i32,
@@ -332,7 +333,7 @@ pub enum VirtualStorageReset {
 
 /// When resetting the virtual storage volume, this enum defines how much volume to set.
 ///
-/// This doesn't apply to the first time-step, which always starts from the initial volume.
+/// The first time-step starts from the initial volume, unless a reset falls on it.
 #[derive(Debug, Clone)]
 pub enum VirtualStorageResetVolume {
     Initial,
@@ -401,7 +402,10 @@ pub enum VirtualStorageError {
 /// Virtual storage volume can be reset at different frequencies. See [`VirtualStorageReset`]
 /// for the choices. In addition, a rolling window can be provided as a number of time-steps.
 /// Volume is recovered into the virtual storage after this number of time-steps once per time-step
-/// with the oldest value added back to the volume.
+/// with the oldest value added back to the volume. The volume missing at the start, or after a
+/// reset, is taken to have been used evenly in the earlier time-steps that are still in the window.
+/// With a window of `n` time-steps it is recovered over the next `n - 1` time-steps; with a window
+/// of one time-step it is recovered at once.
 #[derive(Debug)]
 pub struct VirtualStorageNode {
     meta: NodeMeta<VirtualStorageIndex>,
@@ -470,8 +474,13 @@ impl VirtualStorageNode {
                     reset_year(&timestep.date, *day, *month) > reset_year(&last_reset.date, *day, *month)
                 }
                 (VirtualStorageReset::NumberOfMonths { months, initial_months }, Some(last_reset)) => {
-                    // The first period could have started before the first time-step
-                    let prior_months = if last_reset.is_first() { *initial_months } else { 0 };
+                    // The first period could have started before the first time-step, unless the
+                    // first time-step started a new period.
+                    let prior_months = if last_reset.is_first() && initial_months < months {
+                        *initial_months
+                    } else {
+                        0
+                    };
                     months_since_last_reset(&timestep.date, &last_reset.date) + prior_months >= *months
                 }
             }
@@ -481,19 +490,18 @@ impl VirtualStorageNode {
             let max_volume = self.get_max_volume(state)?;
             let initial_volume = self.initial_volume.get_absolute_initial_volume(max_volume, state)?;
 
-            // The first time-step always starts from the initial volume
+            // The first time-step starts from the initial volume, unless a reset falls on it
             let reset_volume = match &self.reset_volume {
-                VirtualStorageResetVolume::Max if !timestep.is_first() => max_volume,
+                VirtualStorageResetVolume::Max if !timestep.is_first() || self.resets_on_first(timestep) => max_volume,
                 VirtualStorageResetVolume::Max | VirtualStorageResetVolume::Initial => initial_volume,
             };
 
             state.reset_virtual_storage_node_volume(self.meta.index(), reset_volume, timestep, max_volume)?;
 
-            // Reset the rolling history if defined
-            if let Some(window) = self.rolling_window {
-                // The volume missing after the reset is distributed evenly across the window
-                let volume_per_timestep = (max_volume - reset_volume) / window.get() as f64;
-                state.reset_virtual_storage_history(self.meta.index(), volume_per_timestep)?;
+            // Reset the rolling history if defined. The volume missing after the reset is taken
+            // to have been used in the earlier time-steps that are still in the window.
+            if self.rolling_window.is_some() {
+                state.reset_virtual_storage_history(self.meta.index(), max_volume - reset_volume)?;
             }
         }
         // Recover the oldest volume from a rolling window
@@ -502,6 +510,20 @@ impl VirtualStorageNode {
         }
 
         Ok(())
+    }
+
+    /// Whether a reset falls on the first time-step, as opposed to before the model starts.
+    ///
+    /// An annual reset falls on it if it starts on the reset date. A monthly reset falls on it if
+    /// all of the first period passed before the model starts.
+    fn resets_on_first(&self, timestep: &Timestep) -> bool {
+        match &self.reset {
+            VirtualStorageReset::Never => false,
+            VirtualStorageReset::DayOfYear { day, month } => {
+                (timestep.date.month(), timestep.date.day()) == (*month, *day)
+            }
+            VirtualStorageReset::NumberOfMonths { months, initial_months } => initial_months >= months,
+        }
     }
 
     pub fn nodes(&self) -> &[NodeIndex] {
@@ -1144,7 +1166,10 @@ mod tests {
         run_all_solvers(&model, &["ipm-ocl-f64", "ipm-simd"], &[], &[]);
     }
 
-    /// [`assert_volume`] with a rolling window of 4 time-steps.
+    /// [`assert_volume`] with a rolling window of 5 time-steps.
+    ///
+    /// The 20 units missing at the start are recovered in shares of 5 over the second to fifth
+    /// time-steps.
     fn assert_rolling_volume(
         time: TimeDomainBuilder,
         reset: VirtualStorageReset,
@@ -1152,7 +1177,7 @@ mod tests {
         max_flow: f64,
         expected: fn(&Timestep, &ScenarioIndex) -> f64,
     ) {
-        assert_volume(time, NonZeroUsize::new(4), reset, reset_volume, max_flow, expected);
+        assert_volume(time, NonZeroUsize::new(5), reset, reset_volume, max_flow, expected);
     }
 
     /// Run a model with a virtual storage that has a maximum volume of 100 and an initial volume of
@@ -1283,8 +1308,56 @@ mod tests {
         );
     }
 
-    /// The volume missing at the start is recovered evenly over the window, whatever the length of
-    /// the time-steps.
+    /// A reset on the first time-step's date resets the volume, as in v1.
+    #[test]
+    fn test_annual_reset_on_first_timestep() {
+        assert_volume(
+            time_domain(date(2021, 1, 5), TimestepDuration::Days(NonZeroU64::new(1).unwrap())),
+            None,
+            VirtualStorageReset::DayOfYear { day: 1, month: 1 },
+            VirtualStorageResetVolume::Max,
+            1.0,
+            |ts, _| 99.0 - ts.index as f64,
+        );
+    }
+
+    /// Initial months equal to the months reset the volume in the first time-step, as in v1. The
+    /// next reset is a whole period later.
+    #[test]
+    fn test_monthly_reset_on_first_timestep() {
+        assert_volume(
+            time_domain(date(2021, 3, 3), TimestepDuration::Days(NonZeroU64::new(1).unwrap())),
+            None,
+            VirtualStorageReset::NumberOfMonths {
+                months: 2,
+                initial_months: 2,
+            },
+            VirtualStorageResetVolume::Max,
+            0.125,
+            |ts, _| {
+                // Resets on 1 January and 1 March
+                let start = if ts.index < 59 { 0 } else { 59 };
+                100.0 - 0.125 * (ts.index - start + 1) as f64
+            },
+        );
+    }
+
+    /// A rolling window of one time-step holds no earlier time-steps, so the volume missing at the
+    /// start is recovered at once.
+    #[test]
+    fn test_rolling_window_of_one_timestep() {
+        assert_volume(
+            time_domain(date(2021, 1, 5), TimestepDuration::Days(NonZeroU64::new(1).unwrap())),
+            NonZeroUsize::new(1),
+            VirtualStorageReset::Never,
+            VirtualStorageResetVolume::Initial,
+            1.0,
+            |_, _| 99.0,
+        );
+    }
+
+    /// The volume missing at the start is recovered evenly over the rest of the window, whatever the
+    /// length of the time-steps. The first time-step starts from the initial volume, as in v1.
     #[test]
     fn test_rolling_window_recovers_initial_missing_volume() {
         for (end, duration) in [
@@ -1299,13 +1372,14 @@ mod tests {
                 VirtualStorageReset::Never,
                 VirtualStorageResetVolume::Initial,
                 0.0,
-                |ts, _| (85.0 + 5.0 * ts.index as f64).min(100.0),
+                |ts, _| (80.0 + 5.0 * ts.index as f64).min(100.0),
             );
         }
     }
 
-    /// The first time-step starts from the initial volume, even when resets are to the maximum
-    /// volume. No volume is missing after such a reset, so there is none to recover.
+    /// The first time-step starts from the initial volume when it isn't on a reset date, even when
+    /// resets are to the maximum volume. No volume is missing after such a reset, so there is none
+    /// to recover.
     #[test]
     fn test_rolling_window_reset_to_max_volume() {
         assert_rolling_volume(
@@ -1315,8 +1389,8 @@ mod tests {
             VirtualStorageResetVolume::Max,
             0.0,
             |ts, _| match ts.index {
-                0 => 85.0,
-                1 => 90.0,
+                0 => 80.0,
+                1 => 85.0,
                 _ => 100.0,
             },
         );
@@ -1331,12 +1405,12 @@ mod tests {
             VirtualStorageResetVolume::Initial,
             0.5,
             |ts, _| {
-                // Half a unit per day over the last four months, including this one.
+                // Half a unit per day over the last five months, including this one.
                 const DAYS: [f64; 12] = [31.0, 28.0, 31.0, 30.0, 31.0, 30.0, 31.0, 31.0, 30.0, 31.0, 30.0, 31.0];
-                let first = (ts.index + 1).saturating_sub(4);
+                let first = (ts.index + 1).saturating_sub(5);
                 let used = 0.5 * DAYS[first..=ts.index].iter().sum::<f64>();
                 // The part of the initial missing volume that is still to be recovered
-                let missing = (20.0 - 5.0 * (ts.index + 1) as f64).max(0.0);
+                let missing = (20.0 - 5.0 * ts.index as f64).max(0.0);
                 100.0 - used - missing
             },
         );

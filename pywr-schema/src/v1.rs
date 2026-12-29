@@ -415,7 +415,7 @@ mod tests {
             (3, 0, Some(None)),
             (3, 2, Some(Some(2))),
             // v1 resets in the first time-step
-            (3, 3, Some(None)),
+            (3, 3, Some(Some(3))),
             // v1 never resets
             (3, 4, None),
         ] {

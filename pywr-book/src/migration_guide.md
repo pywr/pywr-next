@@ -119,6 +119,10 @@ The example, below updates the metadata of the model to modify the description.
 
 [//]: # (@formatter:on)
 
+An annual or seasonal virtual storage that resets to its maximum volume, and whose model starts on the reset date,
+starts at its maximum volume in both versions. If `max_volume` is a parameter, v1 can't evaluate it in the first
+time-step, so it starts at the initial volume instead. v2 starts at the maximum volume.
+
 ### Full example
 
 The complete example below demonstrates the conversion process for a v1.x model to v2.x:

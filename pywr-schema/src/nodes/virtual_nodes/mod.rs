@@ -372,8 +372,13 @@ mod tests {
             (
                 VirtualNodeType::VirtualStorage,
                 json!({ "reset": { "type": "Monthly", "months": 3, "initial_months": 3 } }),
+                vec![],
+            ),
+            (
+                VirtualNodeType::VirtualStorage,
+                json!({ "reset": { "type": "Monthly", "months": 3, "initial_months": 4 } }),
                 vec![InitialMonthsTooLarge {
-                    initial_months: 3,
+                    initial_months: 4,
                     months: 3,
                 }],
             ),

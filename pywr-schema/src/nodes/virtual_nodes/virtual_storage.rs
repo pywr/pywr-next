@@ -88,7 +88,8 @@ pub enum VirtualStorageReset {
     Monthly {
         months: NonZeroU8,
         /// The number of months of the first period that passed before the first time-step. This
-        /// brings the first reset forward, and must be less than `months`. The default is zero.
+        /// brings the first reset forward, and must not be more than `months`. If it equals
+        /// `months`, the first reset is in the first time-step. The default is zero.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         initial_months: Option<u8>,
     },
@@ -96,8 +97,8 @@ pub enum VirtualStorageReset {
 }
 
 impl VirtualStorageReset {
-    /// Check that each day and month make a date, and that the first monthly period isn't already
-    /// over when the model starts.
+    /// Check that each day and month make a date, and that the first monthly period didn't end
+    /// before the model starts.
     pub fn validate(&self) -> Result<(), Vec<VirtualNodeProblem>> {
         let mut problems = Vec::new();
 
@@ -121,7 +122,7 @@ impl VirtualStorageReset {
             }
             Self::Monthly { months, initial_months } => {
                 if let Some(initial_months) = *initial_months
-                    && initial_months >= months.get()
+                    && initial_months > months.get()
                 {
                     problems.push(VirtualNodeProblem::InitialMonthsTooLarge {
                         initial_months,
@@ -164,7 +165,11 @@ impl TryInto<pywr_core::virtual_storage::VirtualStorageReset> for VirtualStorage
 
 /// The length of the rolling window.
 ///
-/// This can be specified in either days or time-steps.
+/// This can be specified in either days or time-steps. Volume used in a time-step is recovered
+/// once it leaves the window. The volume missing at the start, or after a reset, is taken to have
+/// been used evenly in the earlier time-steps that are still in the window, so with a window of
+/// `n` time-steps it is recovered over the `n - 1` time-steps after the first. With a window of one
+/// time-step it is recovered at once.
 #[derive(serde::Deserialize, serde::Serialize, Clone, Debug, JsonSchema, PywrVisitAll, Display, EnumDiscriminants)]
 #[serde(tag = "type", deny_unknown_fields)]
 #[strum_discriminants(derive(Display, IntoStaticStr, EnumString, EnumIter))]
@@ -291,9 +296,10 @@ impl From<VirtualStorageCostAggregation> for pywr_core::node::CostAggFunc {
 /// - `Seasonal`: The storage is reset at the start date and applies until the end date, which is the
 ///   first day outside the season.
 ///
-/// The first time-step always starts from the volume in the `initial_volume` field, even if it is a
-/// reset date. If the `reset` field is specified, the `reset_volume` field determines the volume
-/// that later resets set.
+/// If the `reset` field is specified, the `reset_volume` field determines the volume that each
+/// reset sets. The first time-step starts from the volume in the `initial_volume` field, unless a
+/// reset falls on it: an `Annual` or `Seasonal` reset on the first time-step's date, or a `Monthly`
+/// reset whose `initial_months` equals `months`.
 /// The choices in [`VirtualStorageResetVolume`] are:
 /// - `Initial`: The storage is reset to the initial volume specified in the `initial_volume` field.
 ///   This is the default if `reset_volume` is not specified.
@@ -751,9 +757,8 @@ impl TryFromV1<MonthlyVirtualStorageNodeV1> for VirtualStorageNode {
 
         let initial_months = match v1.initial_months {
             0 => None,
-            n if n < v1.months => Some(n),
-            // v1 resets in the first time-step, after which this is the same as zero.
-            n if n == v1.months => None,
+            // v1 resets in the first time-step if they are equal
+            n if n <= v1.months => Some(n),
             // v1 never resets
             _ => {
                 return Err(Box::new(ComponentConversionError::Node {

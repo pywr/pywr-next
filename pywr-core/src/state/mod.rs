@@ -103,9 +103,20 @@ impl VirtualStorageHistory {
         }
     }
 
-    /// Reset the history to the same volume in every time-step.
-    fn reset(&mut self, volume_per_timestep: f64) {
-        self.volumes = vec![volume_per_timestep; self.size.get()].into();
+    /// Reset the history so that `missing_volume` was used evenly over the earlier time-steps that
+    /// are still in the window.
+    ///
+    /// With a window of `n` time-steps, the window of the current time-step also holds the `n - 1`
+    /// time-steps before it, so the missing volume is recovered over the next `n - 1` time-steps,
+    /// starting with the next one. A window of one time-step holds no earlier time-steps, so the
+    /// missing volume is recovered at once in the current time-step.
+    fn reset(&mut self, missing_volume: f64) {
+        let size = self.size.get();
+        if size == 1 {
+            self.volumes = vec![missing_volume].into();
+        } else {
+            self.volumes = vec![missing_volume / (size - 1) as f64; size - 1].into();
+        }
     }
 
     /// Add a newly used volume to the history.
@@ -153,9 +164,9 @@ impl VirtualStorageState {
         self.last_reset = Some(*timestep);
     }
 
-    fn reset_history(&mut self, volume_per_timestep: f64) {
+    fn reset_history(&mut self, missing_volume: f64) {
         if let Some(history) = self.history.as_mut() {
-            history.reset(volume_per_timestep);
+            history.reset(missing_volume);
         }
     }
 
@@ -696,11 +707,11 @@ impl NetworkState {
     pub fn reset_virtual_storage_history(
         &mut self,
         idx: &VirtualStorageIndex,
-        volume_per_timestep: f64,
+        missing_volume: f64,
     ) -> Result<(), NetworkStateError> {
         match self.virtual_storage_states.get_mut(*idx.deref()) {
             Some(s) => {
-                s.reset_history(volume_per_timestep);
+                s.reset_history(missing_volume);
                 Ok(())
             }
             None => Err(NetworkStateError::VirtualStorageIndexNotFound(*idx)),
@@ -1134,9 +1145,9 @@ impl State {
     pub fn reset_virtual_storage_history(
         &mut self,
         idx: &VirtualStorageIndex,
-        volume_per_timestep: f64,
+        missing_volume: f64,
     ) -> Result<(), StateError> {
-        Ok(self.network.reset_virtual_storage_history(idx, volume_per_timestep)?)
+        Ok(self.network.reset_virtual_storage_history(idx, missing_volume)?)
     }
 
     pub fn recover_virtual_storage_last_historical_volume(
