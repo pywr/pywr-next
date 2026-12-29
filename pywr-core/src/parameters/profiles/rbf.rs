@@ -2,9 +2,10 @@ use crate::network::ResolutionMaps;
 use crate::parameters::errors::{ParameterSetupError, SimpleCalculationError};
 use crate::parameters::{
     BuiltParameter, MaybeBuiltParameter, Parameter, ParameterBuildError, ParameterBuilder, ParameterMeta,
-    ParameterName, ParameterState, SimpleParameter, SimpleParameterContext, VariableConfig, VariableParameter,
-    VariableParameterError, VariableParameterValues, check_variable_bounds, downcast_internal_state_mut,
-    downcast_internal_state_ref, downcast_variable_config_ref, try_downcast_variable_config_ref,
+    ParameterName, ParameterState, SimpleParameter, SimpleParameterContext, ValueLink, VariableConfig,
+    VariableDescription, VariableParameter, VariableParameterError, VariableParameterValues, check_variable_bounds,
+    downcast_internal_state_mut, downcast_internal_state_ref, downcast_variable_config_ref,
+    try_downcast_variable_config_ref,
 };
 use crate::scenario::ScenarioIndex;
 use crate::timestep::Timestep;
@@ -41,7 +42,11 @@ impl RbfProfileVariableConfig {
     }
 }
 
-impl VariableConfig for RbfProfileVariableConfig {}
+impl VariableConfig for RbfProfileVariableConfig {
+    fn config_type(&self) -> &'static str {
+        "RbfProfile"
+    }
+}
 
 /// A parameter that interpolates between a set of points using a radial basis function to
 /// create a daily profile.
@@ -218,6 +223,23 @@ impl VariableParameter for RbfProfileParameter {
         };
 
         (self.points.len(), size_u64)
+    }
+
+    /// Point `i`'s value is labelled `point[i].value`, and its day of year (if variable)
+    /// `point[i].day`. Each point's values are linked as `point[i]`.
+    fn describe(&self, variable_config: &dyn VariableConfig) -> VariableDescription {
+        let (size_f64, size_u64) = self.size(variable_config);
+
+        VariableDescription {
+            f64_labels: (0..size_f64).map(|i| format!("point[{i}].value")).collect(),
+            u64_labels: (0..size_u64).map(|i| format!("point[{i}].day")).collect(),
+            links: (0..size_f64)
+                .map(|i| {
+                    let u64 = if i < size_u64 { vec![i] } else { vec![] };
+                    ValueLink::new(&format!("point[{i}]"), vec![i], u64)
+                })
+                .collect(),
+        }
     }
 
     /// The f64 values update the profile value of each point, and are clamped to the value bounds.
@@ -457,7 +479,9 @@ mod tests {
     use crate::parameters::profiles::rbf::{
         RadialBasisFunction, RbfProfileParameter, RbfProfileVariableConfig, interpolate_rbf, interpolate_rbf_profile,
     };
-    use crate::parameters::{ActivationFunction, Parameter, ParameterMeta, VariableParameter, VariableParameterError};
+    use crate::parameters::{
+        ActivationFunction, Parameter, ParameterMeta, ValueLink, VariableParameter, VariableParameterError,
+    };
     use crate::test_utils::default_domain;
     use float_cmp::{F64Margin, assert_approx_eq};
     use std::f64::consts::PI;
@@ -604,6 +628,37 @@ mod tests {
             points: vec![(90, 0.5), (180, 0.3), (270, 0.7)],
             function: RadialBasisFunction::MultiQuadric { epsilon: 1.0 / 50.0 },
         }
+    }
+
+    #[test]
+    /// Test that each point's value and day of year are labelled and linked.
+    fn test_describe() {
+        let p = test_rbf_parameter();
+
+        let config = RbfProfileVariableConfig::new(Some(10), 0.0, 1.0);
+        let description = p.describe(&config);
+        assert_eq!(
+            description.f64_labels,
+            vec!["point[0].value", "point[1].value", "point[2].value"]
+        );
+        assert_eq!(
+            description.u64_labels,
+            vec!["point[0].day", "point[1].day", "point[2].day"]
+        );
+        assert_eq!(
+            description.links,
+            vec![
+                ValueLink::new("point[0]", vec![0], vec![0]),
+                ValueLink::new("point[1]", vec![1], vec![1]),
+                ValueLink::new("point[2]", vec![2], vec![2]),
+            ]
+        );
+
+        // Without variable days, the links only have the values
+        let config = RbfProfileVariableConfig::new(None, 0.0, 1.0);
+        let description = p.describe(&config);
+        assert!(description.u64_labels.is_empty());
+        assert_eq!(description.links[1], ValueLink::new("point[1]", vec![1], vec![]));
     }
 
     #[test]

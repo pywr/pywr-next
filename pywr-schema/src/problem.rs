@@ -133,7 +133,7 @@ impl ProblemConfig {
             let core_config = variable.config.load();
             let name: ParameterName = variable.name.as_str().into();
 
-            builder = builder.add_variable_config(&name, core_config)?;
+            builder = builder.add_variable_config_with_metadata(&name, core_config, variable.metadata())?;
         }
 
         Ok(builder.build())
@@ -185,7 +185,12 @@ impl ProblemConfig {
             let network = required_network(variable.network.as_deref(), || format!("variable `{}`", variable.name))?;
             let name: ParameterName = variable.name.as_str().into();
 
-            builder = builder.add_variable_config(network, &name, variable.config.load())?;
+            builder = builder.add_variable_config_with_metadata(
+                network,
+                &name,
+                variable.config.load(),
+                variable.metadata(),
+            )?;
         }
 
         Ok(builder.build())

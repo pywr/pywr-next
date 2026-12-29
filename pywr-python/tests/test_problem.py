@@ -10,7 +10,9 @@ from pywr import (
     MultiNetworkModelSchema,
     ProblemBuildError,
     ProblemConfig,
+    ProblemVariable,
     SetupError,
+    ValueLink,
 )
 
 
@@ -156,3 +158,95 @@ def test_multi_network_build_problem_network_required(multi_problem_dir: Path):
 
     with pytest.raises(ProblemBuildError):
         schema.build_problem(config, data_path=multi_problem_dir)
+
+
+def test_problem_variables(problem_dir: Path):
+    """Test the description of each variable, its labels and links, and its groups."""
+    schema = ModelSchema.from_path(problem_dir / "model.json")
+    config = ProblemConfig.from_json_string(
+        json.dumps(
+            {
+                "variables": [
+                    {
+                        "name": "demand",
+                        "groups": ["demands"],
+                        "description": "The demand of the output",
+                        "config": {
+                            "type": "ActivationFunction",
+                            "activation": {"type": "Unit", "min": 0.0, "max": 20.0},
+                        },
+                    },
+                    {
+                        "name": "profile",
+                        "groups": ["demands", "profiles"],
+                        "config": {
+                            "type": "RbfProfile",
+                            "days_of_year_range": 10,
+                            "value_lower_bounds": 0.0,
+                            "value_upper_bounds": 1.0,
+                        },
+                    },
+                ],
+                "objectives": [{"output": "mean-demand", "sense": "Minimise"}],
+            }
+        )
+    )
+    problem = schema.build_problem(config, data_path=problem_dir)
+    assert problem.size == (4, 3)
+
+    demand, profile = problem.variables
+    assert isinstance(demand, ProblemVariable)
+    assert demand.name == "demand"
+    assert demand.network is None
+    assert demand.config_type == "ActivationFunction"
+    assert demand.groups == ["demands"]
+    assert demand.description == "The demand of the output"
+    assert demand.f64 == slice(0, 1, 1)
+    assert demand.u64 == slice(0, 0, 1)
+    assert demand.f64_labels == ["value"]
+    assert demand.links == []
+
+    assert profile.config_type == "RbfProfile"
+    assert profile.description is None
+    assert profile.f64 == slice(1, 4, 1)
+    assert profile.u64 == slice(0, 3, 1)
+    assert profile.u64_labels == ["point[0].day", "point[1].day", "point[2].day"]
+
+    # Each link pairs a point's value with its day, at their positions in the problem's values
+    link = profile.links[1]
+    assert isinstance(link, ValueLink)
+    assert (link.name, link.f64, link.u64) == ("point[1]", [2], [1])
+
+    # The slices index the variable's bounds
+    lower_f64, lower_u64 = problem.lower_bounds()
+    assert lower_f64[profile.f64] == [0.0, 0.0, 0.0]
+    assert len(lower_u64[profile.u64]) == 3
+
+    assert problem.labels_f64 == [
+        "demand[value]",
+        "profile[point[0].value]",
+        "profile[point[1].value]",
+        "profile[point[2].value]",
+    ]
+    assert problem.labels_u64[0] == "profile[point[0].day]"
+
+    groups = problem.variable_groups()
+    assert list(groups) == ["demands", "profiles"]
+    assert [v.name for v in groups["demands"]] == ["demand", "profile"]
+    assert [v.name for v in groups["profiles"]] == ["profile"]
+
+    data = json.loads(problem.describe_json())
+    assert [v["parameter"] for v in data] == ["demand", "profile"]
+    assert data[1]["links"][0] == {"name": "point[0]", "f64": [1], "u64": [0]}
+
+
+def test_multi_network_problem_variables(multi_problem: MultiNetworkModelProblem):
+    """Test that each variable gives its network, and that labels do not include it."""
+    variables = multi_problem.variables
+    assert [(v.network, v.name) for v in variables] == [
+        ("network2", "demand"),
+        ("network1", "demand"),
+    ]
+    assert [v.f64 for v in variables] == [slice(0, 1, 1), slice(1, 2, 1)]
+    assert multi_problem.labels_f64 == ["demand[value]", "demand[value]"]
+    assert multi_problem.variable_groups() == {}
