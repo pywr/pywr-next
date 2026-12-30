@@ -312,6 +312,7 @@ mod tests {
         let mut files = model_files(&tests_dir());
         files.extend(model_files(&tests_dir().join("multi1")));
         files.extend(model_files(&tests_dir().join("multi2")));
+        files.extend(model_files(&tests_dir().join("multi4")));
         for path in files {
             let errors = errors(&validator, &read(&path));
             assert!(errors.is_empty(), "{path:?}: {errors:?}");
