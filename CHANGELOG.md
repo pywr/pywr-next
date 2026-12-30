@@ -4,6 +4,41 @@ This changelog records changes since the v2.0.0 beta series.
 
 The versioned entries below record implementation-level changes.
 
+## [2.0.0-rc5] - 2026-12-30
+
+### 🚀 Features
+
+- Record each scenario's schema indices in output metadata. (#1016)
+- Save a subset of scenarios from a metric set. (#1015)
+- *(schema)* Add a Percentile aggregation function. (#1023)
+- *(schema)* Add a time filter to metric set aggregators. (#1029)
+
+### 🐛 Bug Fixes
+
+- *(schema)* Give each split of a `RiverSplitWithGauge` its factor of the flow. (#1018)
+- *(project)* [**breaking**] Keep file_meta entries in the order they were written. (#1014)
+- *(core)* Name `min_volume` in the error when it is not a simple metric. (#1042)
+- *(schema)* Visit the paths, metrics and network references of a multi-network model. (#761) (#1031)
+- *(schema)* Return errors instead of panicking when reading scalar tables without values. (#1030)
+- [**breaking**] Match v1's virtual storage resets, seasons and rolling windows. (#1041)
+- *(cli)* [**breaking**] Make `-d` the data path in `run-project` and use `--threads` in `run-multi`. (#1054)
+
+### 🚜 Refactor
+
+- *(schema)* Copy the storage fields into ReservoirNode instead of flattening StorageNode. (#1017)
+- *(core)* [**breaking**] Use trait upcasting instead of as_any on ParameterState and VariableConfig. (#367) (#1033)
+
+### 📚 Documentation
+
+- *(core)* Correct the doc comments of the Network getters. (#145) (#1032)
+
+### ⚙️ Miscellaneous Tasks
+
+- Prepend only the new release to the changelog.
+- Fix clippy and cargo warnings from Rust 1.101.
+- Build and test macOS wheels on macOS 26 runners. (#1051)
+- Disable the macOS arm64 wheel build and tests for now. (#1052)
+
 ## [2.0.0-rc4] - 2026-12-07
 
 ### 🚀 Features

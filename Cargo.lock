@@ -1976,7 +1976,7 @@ dependencies = [
 
 [[package]]
 name = "pywr-cli"
-version = "2.0.0-rc4"
+version = "2.0.0-rc5"
 dependencies = [
  "anyhow",
  "clap",
@@ -1996,7 +1996,7 @@ dependencies = [
 
 [[package]]
 name = "pywr-core"
-version = "2.0.0-rc4"
+version = "2.0.0-rc5"
 dependencies = [
  "ahash",
  "arrow",
@@ -2036,7 +2036,7 @@ dependencies = [
 
 [[package]]
 name = "pywr-output-metadata"
-version = "2.0.0-rc4"
+version = "2.0.0-rc5"
 dependencies = [
  "arrow-schema",
  "serde",
@@ -2045,7 +2045,7 @@ dependencies = [
 
 [[package]]
 name = "pywr-project"
-version = "2.0.0-rc4"
+version = "2.0.0-rc5"
 dependencies = [
  "indexmap",
  "pywr-output-metadata",
@@ -2061,7 +2061,7 @@ dependencies = [
 
 [[package]]
 name = "pywr-python"
-version = "2.0.0-rc4"
+version = "2.0.0-rc5"
 dependencies = [
  "anyhow",
  "arrow",
@@ -2079,7 +2079,7 @@ dependencies = [
 
 [[package]]
 name = "pywr-runner-engine"
-version = "2.0.0-rc4"
+version = "2.0.0-rc5"
 dependencies = [
  "arrow",
  "jiff 0.2.46",
@@ -2096,7 +2096,7 @@ dependencies = [
 
 [[package]]
 name = "pywr-runner-protocol"
-version = "2.0.0-rc4"
+version = "2.0.0-rc5"
 dependencies = [
  "jiff 0.2.46",
  "pywr-output-metadata",
@@ -2109,7 +2109,7 @@ dependencies = [
 
 [[package]]
 name = "pywr-runner-service"
-version = "2.0.0-rc4"
+version = "2.0.0-rc5"
 dependencies = [
  "log",
  "pywr-runner-engine",
@@ -2121,7 +2121,7 @@ dependencies = [
 
 [[package]]
 name = "pywr-runner-transport"
-version = "2.0.0-rc4"
+version = "2.0.0-rc5"
 dependencies = [
  "interprocess",
  "thiserror 2.0.27",
@@ -2130,7 +2130,7 @@ dependencies = [
 
 [[package]]
 name = "pywr-schema"
-version = "2.0.0-rc4"
+version = "2.0.0-rc5"
 dependencies = [
  "arrow",
  "bytes",
@@ -2163,7 +2163,7 @@ dependencies = [
 
 [[package]]
 name = "pywr-schema-macros"
-version = "2.0.0-rc4"
+version = "2.0.0-rc5"
 dependencies = [
  "heck",
  "quote",
