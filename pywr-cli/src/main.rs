@@ -166,12 +166,12 @@ enum Commands {
         /// Path to Pywr project JSON.
         project: PathBuf,
         /// Name of the model or multi-model definition to build.
-        #[arg(short = 'd', long = "definition")]
+        #[arg(long)]
         definition: String,
         /// Solver to use.
         #[arg(short, long, default_value_t=Solver::Clp)]
         solver: Solver,
-        #[arg(long)]
+        #[arg(short, long)]
         data_path: Option<PathBuf>,
         #[arg(short, long)]
         output_path: Option<PathBuf>,
@@ -261,7 +261,7 @@ fn main() -> Result<()> {
             solver,
             data_path,
             output_path,
-            threads: _,
+            threads,
             run_name,
             component_timings,
         } => run_multi(
@@ -269,6 +269,7 @@ fn main() -> Result<()> {
             solver,
             data_path.as_deref(),
             output_path.as_deref(),
+            *threads,
             run_name.clone(),
             *component_timings,
         )?,
@@ -604,6 +605,7 @@ fn run_multi(
     solver: &Solver,
     data_path: Option<&Path>,
     output_path: Option<&Path>,
+    threads: usize,
     run_name: Option<String>,
     component_timings: bool,
 ) -> Result<()> {
@@ -625,23 +627,7 @@ fn run_multi(
     }
     let model = builder.build().context("Failed to build the model")?;
 
-    let timings = model.run_timings(component_timings);
-    match *solver {
-        Solver::Clp => model.run_with_timings(&ClpSolverSettings::default(), timings),
-        #[cfg(feature = "highs")]
-        Solver::Highs => model.run_with_timings(&HighsSolverSettings::default(), timings),
-        #[cfg(feature = "cbc")]
-        Solver::Cbc => model.run_with_timings(&CbcSolverSettings::default(), timings),
-        #[cfg(feature = "ipm-ocl")]
-        Solver::CLIPMF32 => model.run_multi_scenario_with_timings(&ClIpmF32Settings::default(), timings),
-        #[cfg(feature = "ipm-ocl")]
-        Solver::CLIPMF64 => model.run_multi_scenario_with_timings(&ClIpmF64Settings::default(), timings),
-        #[cfg(feature = "ipm-simd")]
-        Solver::IpmSimd => model.run_multi_scenario_with_timings(&SimdIpmSolverSettings::default(), timings),
-        #[cfg(feature = "microlp")]
-        Solver::Microlp => model.run_with_timings(&MicroLpSolverSettings::default(), timings),
-    }
-    .context("Failed to run the model")?;
+    run_with_solver!(model, solver, threads, false, component_timings).context("Failed to run the model")?;
 
     Ok(())
 }
@@ -809,6 +795,23 @@ fn run_project(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_d_is_the_data_path_in_every_run_command() {
+        for args in [
+            "pywr run model.json -d data",
+            "pywr run-multi model.json -d data",
+            "pywr run-project project.json --definition base -d data",
+        ] {
+            let data_path = match Cli::try_parse_from(args.split(' ')).unwrap().command {
+                Commands::Run { data_path, .. }
+                | Commands::RunMulti { data_path, .. }
+                | Commands::RunProject { data_path, .. } => data_path,
+                _ => panic!("expected a run command"),
+            };
+            assert_eq!(data_path.as_deref(), Some(Path::new("data")), "{args}");
+        }
+    }
 
     #[test]
     fn run_server_mode_defaults_to_local_socket() {
