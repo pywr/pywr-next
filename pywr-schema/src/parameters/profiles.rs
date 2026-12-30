@@ -39,7 +39,7 @@ fn check_profile_length(values: &ConstantFloatVec, allowed: &'static [usize]) ->
 /// The values array should contain 366 values, one for each day of the year. If the array contains
 /// 365 values, then a value for the 29th February (day 59, zero-based) is inserted as a copy of the
 /// 28th February (day 58, zero-based). Any other length will result in an error.
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct DailyProfileParameter {
     pub meta: NamedMeta,
@@ -122,7 +122,7 @@ impl From<MonthlyInterpDay> for pywr_core::parameters::MonthlyInterpDay {
 }
 
 #[skip_serializing_none]
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct MonthlyProfileParameter {
     pub meta: NamedMeta,
@@ -198,7 +198,7 @@ impl TryFromV1<MonthlyProfileParameterV1> for MonthlyProfileParameter {
 }
 
 #[skip_serializing_none]
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct UniformDrawdownProfileParameter {
     pub meta: NamedMeta,
@@ -303,19 +303,35 @@ impl TryFromV1<UniformDrawdownProfileParameterV1> for UniformDrawdownProfilePara
 
 /// Distance functions for radial basis function interpolation.
 #[derive(
-    serde::Deserialize, serde::Serialize, Debug, Copy, Clone, JsonSchema, PywrVisitAll, Display, EnumDiscriminants,
+    serde::Deserialize,
+    serde::Serialize,
+    Debug,
+    Copy,
+    Clone,
+    Default,
+    JsonSchema,
+    PywrVisitAll,
+    Display,
+    EnumDiscriminants,
 )]
 #[serde(tag = "type", deny_unknown_fields)]
 #[strum_discriminants(derive(Display, IntoStaticStr, EnumString, EnumIter))]
 #[strum_discriminants(name(RadialBasisFunctionType))]
 pub enum RadialBasisFunction {
+    #[default]
     Linear,
     Cubic,
     Quintic,
     ThinPlateSpline,
-    Gaussian { epsilon: Option<f64> },
-    MultiQuadric { epsilon: Option<f64> },
-    InverseMultiQuadric { epsilon: Option<f64> },
+    Gaussian {
+        epsilon: Option<f64>,
+    },
+    MultiQuadric {
+        epsilon: Option<f64>,
+    },
+    InverseMultiQuadric {
+        epsilon: Option<f64>,
+    },
 }
 
 #[cfg(feature = "core")]
@@ -440,7 +456,7 @@ impl From<RbfProfileVariableSettings> for pywr_core::parameters::RbfProfileVaria
 #[doc = include_str!("doc_examples/rbf_2.json")]
 /// ```
 ///
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct RbfProfileParameter {
     pub meta: NamedMeta,
@@ -683,7 +699,7 @@ impl From<WeeklyInterpDay> for pywr_core::parameters::WeeklyInterpDay {
 /// December).
 ///
 #[skip_serializing_none]
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct WeeklyProfileParameter {
     pub meta: NamedMeta,
@@ -758,7 +774,7 @@ impl TryFromV1<WeeklyProfileParameterV1> for WeeklyProfileParameter {
 /// ```
 
 #[skip_serializing_none]
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct DirunalProfileParameter {
     pub meta: NamedMeta,

@@ -15,7 +15,7 @@ use pywr_v1_schema::parameters::DiscountFactorParameter as DiscountFactorParamet
 use schemars::JsonSchema;
 
 /// A parameter that returns the current discount factor for a given time-step.
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct DiscountFactorParameter {
     pub meta: NamedMeta,

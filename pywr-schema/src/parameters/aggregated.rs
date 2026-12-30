@@ -41,7 +41,7 @@ use std::collections::HashMap;
 #[doc = include_str!("doc_examples/aggregated_1.json")]
 /// ```
 
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct AggregatedParameter {
     pub meta: NamedMeta,
@@ -115,7 +115,7 @@ impl TryFromV1<AggregatedParameterV1> for AggregatedParameter {
     }
 }
 
-#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, JsonSchema, PywrVisitAll)]
+#[derive(serde::Deserialize, serde::Serialize, Debug, Clone, Default, JsonSchema, PywrVisitAll)]
 #[serde(deny_unknown_fields)]
 pub struct AggregatedIndexParameter {
     pub meta: NamedMeta,
