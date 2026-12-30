@@ -1,6 +1,6 @@
 use crate::metric::{MetricConsumerPhase, MetricF64, UnresolvedMetricF64};
 use crate::network::ResolutionMaps;
-use crate::parameters::errors::GeneralCalculationError;
+use crate::parameters::errors::{GeneralCalculationError, ParameterSetupError};
 use crate::parameters::{
     ActivationFunction, BuiltParameter, GeneralAfterParameter, GeneralBeforeParameter, GeneralParameter,
     GeneralParameterContext, GeneralParameterEntry, MaybeBuiltParameter, Parameter, ParameterBuildError,
@@ -8,6 +8,8 @@ use crate::parameters::{
     VariableParameterError, downcast_internal_state_mut, downcast_internal_state_ref, downcast_variable_config_ref,
 };
 use crate::resolve_metric_f64;
+use crate::scenario::ScenarioIndex;
+use crate::timestep::Timestep;
 
 #[derive(Debug)]
 pub struct OffsetParameter {
@@ -34,6 +36,15 @@ impl OffsetParameter {
 impl Parameter for OffsetParameter {
     fn meta(&self) -> &ParameterMeta {
         &self.meta
+    }
+
+    fn setup(
+        &self,
+        _timesteps: &[Timestep],
+        _scenario_index: &ScenarioIndex,
+    ) -> Result<Option<Box<dyn ParameterState>>, ParameterSetupError> {
+        let value: InternalValue = None;
+        Ok(Some(Box::new(value)))
     }
 
     fn as_f64_variable(&self) -> Option<&dyn VariableParameter<f64>> {
@@ -189,5 +200,21 @@ impl ParameterBuilder<f64> for OffsetParameterBuilder {
         };
 
         Ok(built.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OffsetParameterBuilder;
+    use crate::test_utils::{run_and_assert_parameter, simple_model};
+    use ndarray::Array2;
+
+    /// Test `OffsetParameter` adds its offset to the metric's value.
+    #[test]
+    fn test_offset_parameter() {
+        let parameter = OffsetParameterBuilder::before("my-parameter".into(), 10.0.into(), 2.5);
+        let expected_values = Array2::from_elem((15, 1), 12.5);
+
+        run_and_assert_parameter(simple_model(1, None), Box::new(parameter), expected_values, None, None);
     }
 }
