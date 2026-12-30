@@ -41,7 +41,7 @@ Changelog = "https://github.com/pywr/pywr-next/blob/main/CHANGELOG.md"
 pandas = ["pandas"]
 polars = ["polars"]
 excel = ["openpyxl"]
-hdf = ["h5py", "tables"]
+hdf = ["h5py", "tables>=3.12"]
 
 [dependency-groups]
 dev = [

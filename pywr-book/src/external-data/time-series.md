@@ -141,6 +141,12 @@ functions unless it is explicitly provided.
 }
 ```
 
+Reading `.h5` files requires PyTables 3.12 or later, which the `hdf` extra installs. Pandas can store pickled
+Python objects in these files, and unpickling them can run arbitrary code. Pywr therefore supplies
+`"allow_pickle": false` to the HDF5 read function unless it is explicitly provided. Files that depend on pickled
+data then fail to load, including those written with `format="table"`, text columns or time zones. If you trust such
+a file, set `"kwargs": {"allow_pickle": true}`, or convert it to another format such as Parquet.
+
 ### Polars
 
 `"type": "Polars"` also uses the Python environment. It requires a Python-enabled Pywr build,

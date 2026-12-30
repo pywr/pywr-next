@@ -1204,7 +1204,7 @@ requires-dist = [
     { name = "pandas", marker = "extra == 'pandas'" },
     { name = "polars", marker = "extra == 'polars'" },
     { name = "pyarrow" },
-    { name = "tables", marker = "extra == 'hdf'" },
+    { name = "tables", marker = "extra == 'hdf'", specifier = ">=3.12" },
 ]
 provides-extras = ["excel", "hdf", "pandas", "polars"]
 

@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import h5py
@@ -6,6 +7,7 @@ import numpy as np
 import pandas
 import polars as pl
 import pytest
+import tables
 from polars.testing import assert_frame_equal
 from pywr import (
     AggregationError,
@@ -270,6 +272,70 @@ def test_timeseries_backends(
         for (node, attr), df in expected_data.items():
             simulated = np.squeeze(fh[f"{node}/{attr}"])
             np.testing.assert_allclose(simulated, df)
+
+
+class _Exploit:
+    """An object that creates a directory when it is unpickled."""
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def __reduce__(self):
+        return os.mkdir, (str(self.path),)
+
+
+def _build_with_hdf(model_dir: Path, tmp_path: Path, kwargs: dict | None = None):
+    """Build the time series model with its inflow read from `inflow.h5` in `tmp_path`."""
+    with open(model_dir / "time-series-formats" / "model.json") as fh:
+        schema_data = json.load(fh)
+
+    ts_data = {"meta": {"name": "inflow"}, "type": "Pandas", "path": "inflow.h5"}
+    if kwargs is not None:
+        ts_data["kwargs"] = kwargs
+    schema_data["network"]["time_series"] = [ts_data]
+
+    schema = ModelSchema.from_json_string(json.dumps(schema_data))
+    return schema.build(data_path=tmp_path, output_path=tmp_path)
+
+
+def _read_inflow(model_dir: Path) -> pandas.DataFrame:
+    return pandas.read_csv(
+        model_dir / "time-series-formats" / "inflow.csv", index_col=0, parse_dates=True
+    )
+
+
+def test_hdf_time_series_does_not_unpickle(model_dir: Path, tmp_path: Path):
+    """Test that a malicious HDF5 file can not run code by default."""
+    _read_inflow(model_dir).to_hdf(tmp_path / "inflow.h5", key="data")
+    marker = tmp_path / "unpickled"
+    with tables.open_file(tmp_path / "inflow.h5", "a") as fh:
+        fh.root.data._v_attrs.encoding = _Exploit(marker)
+
+    with pytest.raises(Exception, match="allow_pickle"):
+        _build_with_hdf(model_dir, tmp_path)
+    assert not marker.exists()
+
+
+def test_hdf_time_series_allow_pickle(model_dir: Path, tmp_path: Path):
+    """Test that a file containing pickled metadata is only read if `allow_pickle` is true."""
+    _read_inflow(model_dir).to_hdf(tmp_path / "inflow.h5", key="data", format="table")
+
+    with pytest.raises(Exception, match="allow_pickle"):
+        _build_with_hdf(model_dir, tmp_path)
+
+    model = _build_with_hdf(model_dir, tmp_path, {"allow_pickle": True})
+    assert isinstance(model.run("clp"), ModelResult)
+
+
+def test_hdf_time_series_requires_safe_pytables(
+    model_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Test that a version of PyTables that ignores `allow_pickle` is rejected."""
+    _read_inflow(model_dir).to_hdf(tmp_path / "inflow.h5", key="data")
+    monkeypatch.delattr(tables.parameters, "ALLOW_PICKLE")
+
+    with pytest.raises(Exception, match="PyTables 3.12"):
+        _build_with_hdf(model_dir, tmp_path)
 
 
 def test_memory_scenario_groups(model_dir: Path):
