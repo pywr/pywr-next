@@ -65,4 +65,5 @@ parquet = { workspace = true, optional = true, features = ["zstd"] }
 
 [dev-dependencies]
 float-cmp = { workspace = true }
+jsonschema = { workspace = true }
 tempfile = { workspace = true }
